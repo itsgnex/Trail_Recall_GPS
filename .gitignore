@@ -1,0 +1,44 @@
+# OS files
+.DS_Store
+**/.DS_Store
+Thumbs.db
+
+# Android / Gradle
+.gradle/
+**/.gradle/
+build/
+**/build/
+out/
+.externalNativeBuild/
+.cxx/
+local.properties
+*.iml
+*.apk
+*.aab
+*.dex
+*.class
+*.keystore
+*.jks
+
+# Android Studio / IDE files
+.idea/
+*.swp
+*.swo
+*.orig
+*.rej
+
+# Logs / reports / temp files
+*.log
+*.tmp
+*.hprof
+crash.log
+captures/
+**/captures/
+
+# Test / coverage caches
+.pytest_cache/
+.coverage
+coverage.xml
+
+# Hermes/local tooling
+.hermes/
