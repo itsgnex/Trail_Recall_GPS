@@ -1,6 +1,6 @@
-# Dead Reckoning Pro
+# Trail Return Lab (Dead Reckoning Pro)
 
-*A GPS-free navigation app for Android (BETA) that uses pedestrian dead reckoning (PDR) to track your position when GPS is unavailable. Built with Android, OSMDroid, and sensor fusion algorithms.*
+*Record a walking trail outdoors, save it, view it on a map, and navigate back along the same path. Built with Android, OSMDroid, GPS, and pedestrian dead reckoning (PDR).*
 
 *Created with AI assistance*
 
@@ -15,342 +15,277 @@
 
 </p>
 
-## ✨ New Features (v2.0)
+## ✨ Highlights
 
-### 🗺️ Map Markers
-- **Add custom markers** with emoji icons and labels
-- **18 emoji options**: 📍 📌 🏠 🏢 🍔 🍕 ☕ 🛒 🛑 ⛽ 🏨 🏞 🚗 ✈️ ⭐ ❤️ 🔴 🟢
-- **Persistent storage**: Markers are saved and restored between sessions
-- **Drag to move**: Long-press and drag markers to reposition
+### 🔙 Navigate Back (return mode)
+- Record a route on the **Map** tab, then open **History** and tap **Navigate Back**
+- The saved polyline is loaded and turn guidance helps you retrace the outbound path
+- **View on Map** shows the full trip without starting return mode
+- Return progress follows GPS position along the recorded route
+- Press **Stop Return** or the system **Back** button to exit return mode cleanly
 
-### 🔄 360° Map Rotation
-- **Two-finger rotation**: Rotate the map like Google Maps
-- **Intuitive gesture**: Place two fingers and rotate
-- **Better navigation**: Align map with your direction of travel
+### 🗺️ Map & markers
+- **GPS tracking** with OSMDroid (OpenStreetMap)
+- **Dead reckoning / No GPS mode** when signal is weak
+- **Custom markers** with emoji icons and labels (persistent)
+- **360° map rotation** with two-finger gesture
+- **Clear options**: tracks only, markers only, or everything
 
-### 🗑️ Smart Clear Options
-- Clear tracks only
-- Clear markers only  
-- Clear everything
-- Confirmation dialog to prevent accidents
+### 📊 Trip history & export
+- Trips saved locally with path points, steps, distance, and turn events
+- Export to **GPX** or **CSV** (custom folder or Downloads)
+
+---
+
+## App flow
+
+```
+SplashActivity
+  └─ MainContainerActivity
+       ├─ MapFragment        → record route, save trip
+       ├─ StepsFragment      → step counter view
+       └─ History (nav)      → HistoryActivity
+            ├─ View on Map   → MainNavigationActivity (view only)
+            └─ Navigate Back → MainNavigationActivity (return mode)
+```
+
+| Screen | Role |
+|--------|------|
+| `MapFragment` | Primary recording: Start/Stop saves a trip to local storage |
+| `HistoryActivity` | List trips, export, delete, open map or return mode |
+| `MainNavigationActivity` | View saved route on map; run **Navigate Back** guidance |
 
 ---
 
 ## Features
 
-### Core Navigation
-- **GPS Tracking**: Accurate GPS positioning when available
-- **Dead Reckoning**: Continue tracking when GPS signal is lost
-- **Step Counting**: Automatic step detection using accelerometer
-- **Heading Estimation**: Sensor fusion of gyroscope + magnetometer for accurate direction
-- **Manual Mode**: Manual direction control (turn left/right/around)
-- **360° Dial**: Visual compass dial for selecting direction in manual mode
+### Core navigation
+- **GPS tracking** when accuracy is good
+- **Dead reckoning** via steps + heading when GPS is unavailable
+- **Step counting** from the accelerometer
+- **Heading estimation** from gyroscope + magnetometer fusion
+- **Manual mode** with turn left/right/U-turn and 360° dial
+- **Return navigation** along a saved polyline with left/right/straight prompts
 
-### Data Management
-- **Trip History**: Save and view past trips
-- **GPX Export**: Export trips in GPX format for use in other apps
-- **CSV Export**: Export trip data including all path points
-- **Custom Export Location**: Choose where to save exported files
-
-### Background Tracking
-- **Foreground Service**: Tracking continues when app is in background
-- **Screen Off Support**: Sensors continue collecting data when screen is off
-- **Wake Lock**: Prevents device from sleeping during active tracking
-- **Switch Apps**: Continue tracking while using other apps
+### Data management
+- **Trip history** with stats (distance, duration, steps)
+- **GPX / CSV export**
+- **Route validation** — return mode requires at least two recorded path points
 
 ### Calibration
-- **GPS Calibration**: Automatic calibration using GPS data to correct drift
-- **Magnetometer Calibration**: Built-in compass calibration
-- **Step Calibration**: Calibrate step length for accurate distance
+- GPS-based drift correction when signal is available
+- Magnetometer and step-length calibration screens in the app menu
 
 ---
 
-### Bugs and things to fix 🐛 :
+## How it works
 
-Major improvements:
-- No offline maps or offline map manager.
-- Improved compass mode in "no GPS" mode.
+### Recording a route
 
-Minor improvements:
-- In "no GPS" mode, the route no longer follows GPS data.
-- Added the project URL to the "About" menu.
-- Fixed the GPS status display in the main view.
+1. While tracking, GPS points (accuracy &lt; 15 m) are added to the trip polyline.
+2. In **No GPS** mode, position is estimated from steps and heading.
+3. On **Stop**, `MapFragment` merges path points and saves via `TripStorage`.
 
+### Navigate Back
 
----
-## How It Works
+1. A saved trip’s path points are loaded from SharedPreferences (JSON via Gson).
+2. Return mode starts at the **end** of the outbound route and targets the **start**.
+3. Each GPS update snaps your position to the nearest route segment.
+4. Turn guidance compares your heading to the bearing toward the next point toward the start.
+5. Arrival is detected when you are within ~15 m of the route start.
 
-### Dead Reckoning Algorithm
-
-The app uses **Pedestrian Dead Reckoning (PDR)** to estimate position:
-
-1. **Step Detection**: Uses accelerometer to detect pedestrian steps via peak detection
-2. **Heading Estimation**: Combines gyroscope (short-term accuracy) + magnetometer (long-term stability) using a complementary filter
-3. **Position Update**: `New Position = Previous Position + Step Length × Heading Vector`
+### Dead reckoning (PDR)
 
 ```
 x_new = x_old + step_length × sin(heading)
 y_new = y_old + step_length × cos(heading)
 ```
 
-### GPS Calibration
-
-When GPS is available, the app continuously calibrates:
-- **Scale Factor**: Ratio of GPS distance to estimated distance
-- **Heading Bias**: Difference between compass heading and actual GPS bearing
-
-This correction is applied when GPS is unavailable, significantly improving accuracy.
+GPS calibration applies scale and heading corrections when GPS is available.
 
 ---
 
 ## Installation
 
 ### Prerequisites
-- Android Studio (Arctic Fox or later recommended)
-- Java JDK 11 or later
-- Android SDK with API 22+ (minimum), API 34 (target)
+- Android Studio (Arctic Fox or later)
+- Java JDK **17**
+- Android SDK: min **22**, target **34**
 
-### Build Steps
+### Build
 
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/SaturnXIII/Dead-Reckoning-Pro
-   cd DeadReckoning
-   ```
+```bash
+git clone https://github.com/SaturnXIII/Dead-Reckoning-Pro
+cd Dead-Reckoning-Pro
+./gradlew assembleDebug
+adb install app/build/outputs/apk/debug/app-debug.apk
+```
 
-2. **Open in Android Studio**
-   - File → Open → Select the project folder
-   - Wait for Gradle sync to complete
+Or open the project in Android Studio and run on a device.
 
-3. **Configure SDK**
-   - Go to File → Project Structure → SDK Location
-   - Ensure Android SDK is configured
+### Run tests
 
-4. **Build Debug APK**
-   - Build → Build Bundle(s) / APK(s) → Build APK(s)
-   - Or press `Ctrl+F9` (Windows/Linux) / `Cmd+F9` (Mac)
+```bash
+./gradlew testDebugUnitTest
+```
 
-5. **Install on Device**
-   - Enable USB debugging on your Android device
-   - Connect device and run from Android Studio
-   - Or manually install: `adb install app/build/outputs/apk/debug/app-debug.apk`
+### Permissions
 
-### Permissions Required
-
-The app requests these permissions:
-- `ACCESS_FINE_LOCATION` - GPS tracking
-- `ACCESS_COARSE_LOCATION` - Network-based location
-- `ACCESS_BACKGROUND_LOCATION` - Background location
-- `FOREGROUND_SERVICE` - Background tracking
-- `FOREGROUND_SERVICE_LOCATION` - Location in background
-- `WAKE_LOCK` - Prevent device sleep
-- `HIGH_SAMPLING_RATE_SENSORS` - High-frequency sensor data
-- `ACTIVITY_RECOGNITION` - Step counting
-- `POST_NOTIFICATIONS` - Android 13+ notification permission
-- `INTERNET` - Map tiles download
-- `ACCESS_NETWORK_STATE` - Network status check
+- `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION` — GPS and return navigation
+- `ACCESS_BACKGROUND_LOCATION` — declared for future use
+- `HIGH_SAMPLING_RATE_SENSORS` — sensor fusion
+- `ACTIVITY_RECOGNITION` — step counting
+- `POST_NOTIFICATIONS` — Android 13+
+- `INTERNET` — map tiles
 
 ---
 
-## Usage Guide
+## Usage guide
 
-### Starting a Trip
+### Record a trip
 
-1. Open the app and grant all requested permissions
-2. Wait for GPS to lock (status shows "GPS: OK")
-3. Tap the **Start** button to begin tracking
-4. Walk while the app records your path
+1. Open the app and grant location permissions.
+2. On the **Map** tab, wait for **GPS: OK**.
+3. Tap **Start**, walk your route (outdoors with good GPS works best).
+4. Tap **Stop** — the trip is saved if at least two path points were recorded.
 
-### Adding Markers
+### View or retrace a trip
 
-1. Tap the **+** button (orange) to enter marker mode
-2. Tap on the map where you want to place the marker
-3. Select an emoji icon from the list
-4. Optionally enter a label for the marker
-5. Tap **Confirm** to save
+1. Open **History** from the bottom navigation.
+2. Tap a trip for details, or use the trip row actions:
+   - **View on Map** — shows the saved path (no live guidance)
+   - **Navigate Back** — starts return mode with turn prompts
+3. During return mode:
+   - Follow the on-screen route guide and direction arrow
+   - Tap **Stop Return** or press **Back** to exit return mode
+4. Long-press a trip for export and delete options.
 
-### Rotating the Map
+### Map markers
 
-1. Place **two fingers** on the map
-2. Rotate in a circular motion
-3. The map will rotate 360°
-4. Double-tap to reset to North-up
+1. Tap the **+** FAB to enter marker mode.
+2. Tap the map, pick an emoji and optional label, confirm.
 
-### Using Manual Mode
+### Manual / No GPS mode
 
-1. Tap **Mode: Auto** to switch to Manual mode
-2. Use arrow buttons to turn left/right (90°) or U-turn
-3. Or tap the **compass icon** to open the 360° dial
-4. Drag the dial to select your exact heading, then confirm
+1. Tap **Mode: Auto** to switch to Manual, or **No GPS** for dead reckoning only.
+2. Use turn buttons or the 360° dial to set heading when GPS is off.
 
-### When GPS is Unavailable
+### Export data
 
-1. Tap **No GPS** button to switch to dead reckoning mode
-2. The app will continue tracking using steps + heading
-3. Use manual controls to indicate turns
-4. When GPS returns, tap **No GPS** again to re-enable GPS tracking
+From History (long-press a trip or use the export button):
 
-### Viewing Past Trips
-
-1. Navigate to **History** from the main menu
-2. Tap a trip to view details
-3. Tap **View on Map** to see the trip path
-4. Use export options to save as GPX or CSV
-
-### Exporting Data
-
-From History screen:
-- **Export CSV (choose folder)** - Select custom save location
-- **Export GPX (choose folder)** - Select custom save location  
-- **Export to Downloads** - Save directly to Downloads folder
-
-### Clearing Data
-
-1. Tap the **trash icon** (red) in the bottom right
-2. Choose an option:
-   - **Tracks only**: Clear current path
-   - **Markers only**: Delete all saved markers
-   - **Everything**: Clear both tracks and markers
-3. Confirm your choice
+- Export CSV / GPX to a chosen folder
+- Export CSV / GPX to Downloads
 
 ---
 
-## Screenshots Description
-
-<!-- Add descriptions of your screenshots here -->
-
-| Screen | Description |
-|--------|-------------|
-| Map View | Main tracking screen with GPS status, steps, distance, heading |
-| Markers | Custom emoji markers on the map with labels |
-| History | List of saved trips with export options |
-| Calibration | Step length calibration tools |
-
----
-
-## Project Structure
+## Project structure
 
 ```
 app/src/main/java/nisargpatel/deadreckoning/
-├── activity/           # UI Activities and Fragments
-│   ├── MapFragment.java       # Main map view with tracking + markers
-│   ├── MainNavigationActivity.java  # Activity wrapper
-│   ├── HistoryActivity.java  # Trip history list
-│   ├── GuideActivity.java    # Help & guide
+├── activity/
+│   ├── MainContainerActivity.java   # Shell: Map + Steps tabs
+│   ├── MapFragment.java             # Record routes, markers
+│   ├── MainNavigationActivity.java  # View trip + Navigate Back
+│   ├── HistoryActivity.java         # Trip list & export
 │   └── ...
-├── sensor/             # Core sensor processing
-│   ├── DeadReckoningEngine.java    # Position calculation
-│   ├── PreciseHeadingEstimator.java # Sensor fusion
-│   └── GPSCalibrator.java         # GPS correction
-├── stepcounting/       # Step detection algorithms
-├── orientation/        # Orientation estimation
-├── model/              # Data models (Trip, Marker, TurnEvent)
-├── storage/            # Trip & Marker persistence
-│   ├── TripStorage.java     # Trip data storage
-│   └── MarkerStorage.java   # Marker data storage
-├── service/            # Background tracking service
-└── view/              # Custom views (DegreeDialView)
-
-app/src/main/res/
-├── layout/             # XML layouts
-├── drawable/           # Icons and graphics
-├── values/             # Strings, colors, styles
-└── ...
+├── sensor/
+│   ├── DeadReckoningEngine.java
+│   ├── PreciseHeadingEstimator.java
+│   └── GPSCalibrator.java
+├── model/
+│   ├── Trip.java                    # Route, metrics, GPX/CSV
+│   ├── Marker.java
+│   └── TurnEvent.java
+├── storage/
+│   ├── TripStorage.java             # SharedPreferences persistence
+│   ├── TripJson.java                # Gson config
+│   ├── GeoPointTypeAdapter.java     # Reliable lat/lon serialization
+│   └── MarkerStorage.java
+└── view/
+    └── DegreeDialView.java
 ```
 
 ---
 
-## Key Classes
+## Key classes
 
 | Class | Description |
 |-------|-------------|
-| `DeadReckoningEngine` | Core PDR algorithm, combines steps + heading |
-| `PreciseHeadingEstimator` | Sensor fusion (gyro + magnetometer + Kalman filter) |
-| `GPSCalibrator` | Calculates scale/heading correction from GPS |
-| `EnhancedStepCounter` | Peak detection step counting |
-| `TrackingService` | Foreground service for background tracking |
-| `DegreeDialView` | Custom 360° compass dial view |
-| `Trip` | Trip data model with GPX/CSV export |
-| `Marker` | Custom marker model with emoji + label |
-| `MarkerStorage` | JSON persistence for markers |
+| `MapFragment` | Main map UI; records and saves trips |
+| `MainNavigationActivity` | Displays saved routes; runs return navigation |
+| `HistoryActivity` | Trip list, View on Map, Navigate Back entry points |
+| `Trip` | Trip model; `getRoutePoints()`, `hasNavigableRoute()` |
+| `TripStorage` | Load/save trips as JSON |
+| `DeadReckoningEngine` | PDR: steps + heading → position |
+| `PreciseHeadingEstimator` | Gyro + magnetometer fusion |
+| `GPSCalibrator` | GPS scale/heading correction |
 
 ---
 
-## Sensors Used
+## Sensors used
 
 | Sensor | Purpose |
 |--------|---------|
-| `TYPE_GRAVITY` | Stable gravity vector for orientation |
+| `TYPE_GRAVITY` | Stable gravity vector |
 | `TYPE_MAGNETIC_FIELD` | Compass heading |
-| `TYPE_GYROSCOPE` | Rate of turn for short-term heading |
+| `TYPE_GYROSCOPE` | Short-term turn rate |
 | `TYPE_LINEAR_ACCELERATION` | Step detection |
-| `FusedLocationProvider` | GPS positioning |
+| Fused Location Provider | GPS for recording and return snap |
 
 ---
 
-## Technical Details
+## Technical details
 
-- **Map Provider**: OSMDroid (OpenStreetMap)
+- **Maps**: OSMDroid (OpenStreetMap)
 - **Location**: Google Play Services FusedLocationProvider
-- **Matrix Library**: EJML for calculations
-- **Min SDK**: 22 (Android 5.1)
-- **Target SDK**: 34 (Android 14)
-
----
-
-## Credits & License
-
-**Original Project**: [nisargnp/DeadReckoning](https://github.com/nisargnp/DeadReckoning)
-
-**Fork & Modifications**: https://github.com/SaturnXIII/Dead-Reckoning-Pro
-
-**Libraries Used**:
-- OSMDroid (OpenStreetMap)
-- Google Play Services Location
-- Material Components for Android
-- EJML (Efficient Java Matrix Library)
-- AChartEngine
-
-**License**: Open Source - Feel free to contribute and modify!
+- **Serialization**: Gson with custom `GeoPoint` adapter
+- **Min SDK**: 22 · **Target SDK**: 34 · **Java**: 17
 
 ---
 
 ## Troubleshooting
 
-### Steps not being counted
-- Ensure the app has activity recognition permission
-- Keep phone in pocket or hand while walking
-- Try calibrating step length in Settings
+### Navigate Back says “no saved route”
+- The trip needs **at least two GPS path points**. Walk 10–20 m with good GPS before stopping.
+- Re-record the trip outdoors; weak GPS often saves incomplete paths.
+
+### View on Map is blank or app closes
+- Ensure location permission is granted for return mode.
+- Delete corrupt trips with no path data and record again.
+
+### Return arrow or guidance seems wrong
+- Return mode uses **GPS snap** to the saved trail; stay near the recorded path.
+- Indoors or poor GPS reduces accuracy.
+
+### Steps not counted
+- Grant activity recognition permission.
+- Calibrate step length from the Calibration menu.
 
 ### Heading drifts
-- Calibrate magnetometer (go to Calibration in menu)
-- Keep phone away from metal objects
-- Use manual mode for better control
-
-### GPS not working
-- Ensure location permission is granted
-- Check GPS is enabled in phone settings
-- Wait for initial lock (may take 30-60 seconds)
-
-### App crashes on export
-- Check storage permission
-- Try "Export to Downloads" option
-- Ensure enough free storage space
-
-### Marker not appearing
-- Make sure you've selected an emoji and confirmed
-- Try zooming in on the map
+- Calibrate the magnetometer; avoid metal objects near the phone.
 
 ---
 
-## Contributing
+## Known limitations
 
-Contributions are welcome! Please:
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Submit a pull request
+- Recording and return use **separate screens** (Map tab vs History → map activity).
+- **Loop and junction** paths may snap to the wrong branch when geometry overlaps.
+- Very long routes are stored in SharedPreferences and may hit size limits.
+- **No offline map** tile manager yet.
 
 ---
 
-**Note**: This app is for educational and research purposes. GPS should be used as the primary navigation source when available. Dead reckoning provides estimates that may drift over time, especially without regular GPS calibration.
+## Credits & license
+
+**Original project**: [nisargnp/DeadReckoning](https://github.com/nisargnp/DeadReckoning)
+
+**Fork**: [SaturnXIII/Dead-Reckoning-Pro](https://github.com/SaturnXIII/Dead-Reckoning-Pro)
+
+**Libraries**: OSMDroid, Google Play Services Location, Material Components, Gson, EJML
+
+**License**: Open source — contributions welcome.
+
+---
+
+**Note**: This app is for educational and research use. Prefer GPS when available; dead reckoning drifts without calibration. Always verify your route in real-world conditions before relying on return navigation.
