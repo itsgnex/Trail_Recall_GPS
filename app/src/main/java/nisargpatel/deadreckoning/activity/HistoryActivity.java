@@ -6,7 +6,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.DocumentsContract;
-import android.provider.MediaStore;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -16,17 +15,12 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.content.FileProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.appbar.MaterialToolbar;
-import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton;
-
-import org.osmdroid.util.GeoPoint;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -72,6 +66,7 @@ public class HistoryActivity extends AppCompatActivity implements TripAdapter.On
         setContentView(R.layout.activity_history);
 
         tripStorage = new TripStorage(this);
+        nisargpatel.deadreckoning.trail.TrailSpeakBus.init(this);
 
         initViews();
         setupToolbar();
@@ -247,17 +242,14 @@ public class HistoryActivity extends AppCompatActivity implements TripAdapter.On
     }
 
     private void viewTripOnMap(Trip trip) {
-        if (!hasNavigableRoute(trip)) {
-            Toast.makeText(this, R.string.no_saved_route, Toast.LENGTH_LONG).show();
-            return;
-        }
-        Intent intent = new Intent(this, MainNavigationActivity.class);
-        intent.putExtra("trip_id", trip.getId());
-        intent.putExtra("view_mode", true);
-        startActivity(intent);
+        openTripNavigation(trip, false);
     }
 
     private void navigateBackWithTrip(Trip trip) {
+        openTripNavigation(trip, true);
+    }
+
+    private void openTripNavigation(Trip trip, boolean autoReturn) {
         if (!hasNavigableRoute(trip)) {
             Toast.makeText(this, R.string.no_saved_route, Toast.LENGTH_LONG).show();
             return;
@@ -265,7 +257,9 @@ public class HistoryActivity extends AppCompatActivity implements TripAdapter.On
         Intent intent = new Intent(this, MainNavigationActivity.class);
         intent.putExtra("trip_id", trip.getId());
         intent.putExtra("view_mode", true);
-        intent.putExtra("auto_return_mode", true);
+        if (autoReturn) {
+            intent.putExtra("auto_return_mode", true);
+        }
         startActivity(intent);
     }
 

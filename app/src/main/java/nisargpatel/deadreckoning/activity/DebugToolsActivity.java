@@ -11,7 +11,7 @@ import nisargpatel.deadreckoning.R;
 
 public class DebugToolsActivity extends ListActivity {
 
-    private static final String[] debugToolsList = {"Step Counter", "Heading Test", "Data Collector"};
+    private static final String[] debugToolsList = {"Step Counter", "Heading Test", "Data Collector", "Mentra Live Glasses"};
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -35,11 +35,16 @@ public class DebugToolsActivity extends ListActivity {
                 startActivity(myIntent);
                 break;
             } case 2: { //data collector
-                Intent myIntent = new Intent(DebugToolsActivity.this, DataCollectActivity.class);
-                startActivity(myIntent);
-                break;
-            }
-        }
+     Intent myIntent = new Intent(DebugToolsActivity.this, DataCollectActivity.class);
+     startActivity(myIntent);
+     break;
+ }
+ case 3: { // mentra live
+     Intent myIntent = new Intent(DebugToolsActivity.this, MentraLiveActivity.class);
+     startActivity(myIntent);
+     break;
+ }
+ }
 
-    }
-}
+ }
+ }

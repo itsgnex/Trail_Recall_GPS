@@ -15,6 +15,10 @@
     <string name="return_navigation_started">Return navigation started</string>
     <string name="location_required_for_return">Location permission is required for return navigation.</string>
     <string name="return_complete">Route guide: you reached the start</string>
+    <string name="nav_speech_started">Navigate back started. I\'ll guide you with turn prompts.</string>
+    <string name="nav_speech_face_direction">Face that direction.</string>
+    <string name="nav_speech_arrived">You\'re back at the start of your trail. You made it.</string>
+    <string name="nav_speech_already_at_start">You\'re already at the start of your trail.</string>
     <string name="return_stopped">Route guide: return navigation stopped</string>
     <string name="return_already_active">Return navigation is already active</string>
     <string name="stop_tracking_before_back">Stop tracking before leaving</string>
@@ -52,6 +56,7 @@
     <string name="hello_blank_fragment">Hello blank fragment</string>
     <string name="debug_tools">Debug Tools</string>
     <string name="title_activity_debug_tools">DebugToolsActivity</string>
+    <string name="title_activity_mentra_live">Mentra Live Glasses</string>
     <string name="title_activity_qr_code_scanner">QR Code Scanner</string>
     <string name="delete_user">Delete User</string>
     <string name="title_activity_testing_activity_ignore">TestingActivityIgnore</string>
@@ -61,6 +66,8 @@
     <string name="nav_history">History</string>
     <string name="nav_calibrate">Calibration</string>
     <string name="nav_guide">Help</string>
+    <string name="mentra_live">Mentra Live</string>
+    <string name="mentra_live_hint">Open Mentra Live to check connection and take a photo</string>
 
     <!-- History Strings -->
     <string name="view_on_map">View on Map</string>
@@ -166,6 +173,20 @@
     <string name="select_direction">Select Direction</string>
     <string name="confirm">Confirm</string>
     <string name="mode_format">Mode: %s</string>
+
+    <!-- Trail voice service -->
+    <string name="trail_voice_channel">Trail voice commands</string>
+    <string name="trail_voice_channel_desc">Listens for start trail and take me back from Metra-Live</string>
+    <string name="trail_voice_ready">Ready for voice trail commands</string>
+    <string name="trail_voice_recording">Recording trail</string>
+    <string name="trail_voice_started">Trail recording started</string>
+    <string name="trail_voice_saved">Trail saved</string>
+    <string name="trail_voice_nothing_saved">No trail saved — walk a bit first</string>
+    <string name="trail_voice_location_required">Location permission required to record a trail</string>
+    <string name="trail_speech_started">Got it. Trail recording started.</string>
+    <string name="trail_speech_saved">Trail saved. You\'re all set.</string>
+    <string name="trail_speech_navigate">Okay. Starting navigate back now.</string>
+    <string name="trail_speech_no_route">I don\'t have a saved trail yet. Record one first.</string>
 
     <!-- Service Strings -->
     <string name="tracking_in_progress">Tracking in progress</string>

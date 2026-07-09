@@ -34,7 +34,7 @@ public class StaticStepCounter {
 		if (!peakFound) {
 			if (acc > upperThreshold) {
 				peakFound = true;
-                stepCount++;
+				stepCount++;
 				return true;
 			}
 		}

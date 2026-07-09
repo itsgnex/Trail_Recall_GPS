@@ -2,10 +2,6 @@ package nisargpatel.deadreckoning.activity;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
-import android.content.BroadcastReceiver;
-import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -63,6 +59,7 @@ import nisargpatel.deadreckoning.sensor.DeadReckoningEngine;
 import nisargpatel.deadreckoning.sensor.PreciseHeadingEstimator;
 import nisargpatel.deadreckoning.storage.MarkerStorage;
 import nisargpatel.deadreckoning.storage.TripStorage;
+import nisargpatel.deadreckoning.util.GeoPathUtils;
 import nisargpatel.deadreckoning.view.DegreeDialView;
 
 public class MapFragment extends Fragment implements SensorEventListener {
@@ -78,7 +75,6 @@ public class MapFragment extends Fragment implements SensorEventListener {
     private SensorManager sensorManager;
     private Sensor sensorGravity;
     private Sensor sensorMagnetic;
-    private Sensor sensorGyroscope;
     private Sensor sensorLinearAcceleration;
 
     private DeadReckoningEngine deadReckoningEngine;
@@ -130,7 +126,6 @@ public class MapFragment extends Fragment implements SensorEventListener {
     private Location lastKnownGPS = null;
     private boolean useGPSForTrace = false;
     private boolean forceNoGPSMode = false;
-    private long lastGPSMoveTime = 0;
     private GeoPoint lastDeadReckoningPoint = null;
     private double lastDeadReckoningDistance = 0;
     private double noGPSFixedHeading = 0;
@@ -410,7 +405,6 @@ public class MapFragment extends Fragment implements SensorEventListener {
 
         sensorGravity = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
         sensorMagnetic = sensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD);
-        sensorGyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         sensorLinearAcceleration = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
     }
 
@@ -420,9 +414,6 @@ public class MapFragment extends Fragment implements SensorEventListener {
         }
         if (sensorMagnetic != null) {
             sensorManager.registerListener(this, sensorMagnetic, SensorManager.SENSOR_DELAY_GAME);
-        }
-        if (sensorGyroscope != null) {
-            sensorManager.registerListener(this, sensorGyroscope, SensorManager.SENSOR_DELAY_GAME);
         }
         if (sensorLinearAcceleration != null) {
             sensorManager.registerListener(this, sensorLinearAcceleration, SensorManager.SENSOR_DELAY_GAME);
@@ -534,7 +525,7 @@ public class MapFragment extends Fragment implements SensorEventListener {
         tripStorage = new TripStorage(requireContext());
     }
 
-    public void startTracking() {
+    private void startTracking() {
         if (!hasLocationPermission()) {
             Toast.makeText(requireContext(), "GPS Permission required", Toast.LENGTH_LONG).show();
             return;
@@ -582,7 +573,7 @@ public class MapFragment extends Fragment implements SensorEventListener {
         Toast.makeText(requireContext(), "Tracking started", Toast.LENGTH_SHORT).show();
     }
 
-    public void stopTracking() {
+    private void stopTracking() {
         isTracking = false;
         isPaused = false;
         deadReckoningEngine.stop();
@@ -615,11 +606,11 @@ public class MapFragment extends Fragment implements SensorEventListener {
         }
 
         List<GeoPoint> recordedPath = new ArrayList<>();
-        appendUniquePoints(recordedPath, pathPoints);
-        appendUniquePoints(recordedPath, noGPSPathPoints);
+        GeoPathUtils.appendUniquePoints(recordedPath, pathPoints);
+        GeoPathUtils.appendUniquePoints(recordedPath, noGPSPathPoints);
 
         if (recordedPath.isEmpty()) {
-            appendUniquePoints(recordedPath, currentTrip.getPathPoints());
+            GeoPathUtils.appendUniquePoints(recordedPath, currentTrip.getPathPoints());
         }
 
         if (recordedPath.size() < 2) {
@@ -640,28 +631,6 @@ public class MapFragment extends Fragment implements SensorEventListener {
         savedTrip.setTotalSteps(deadReckoningEngine.getStepCount());
         savedTrip.finish();
         return savedTrip;
-    }
-
-    private void appendUniquePoints(List<GeoPoint> destination, List<GeoPoint> source) {
-        if (source == null || source.isEmpty()) {
-            return;
-        }
-
-        for (GeoPoint point : source) {
-            if (point == null) {
-                continue;
-            }
-
-            if (destination.isEmpty()) {
-                destination.add(point);
-                continue;
-            }
-
-            GeoPoint last = destination.get(destination.size() - 1);
-            if (last.distanceToAsDouble(point) > 0.5) {
-                destination.add(point);
-            }
-        }
     }
 
     private boolean hasLocationPermission() {
@@ -687,7 +656,6 @@ public class MapFragment extends Fragment implements SensorEventListener {
             textGPSStatus.setText("GPS: OK");
             textGPSStatus.setTextColor(ContextCompat.getColor(requireContext(), R.color.colorSuccess));
             useGPSForTrace = true;
-            lastGPSMoveTime = System.currentTimeMillis();
         } else if (accuracy < 25) {
             textGPSStatus.setText("GPS: Fair");
             textGPSStatus.setTextColor(ContextCompat.getColor(requireContext(), R.color.colorWarning));
@@ -705,7 +673,7 @@ public class MapFragment extends Fragment implements SensorEventListener {
                 if (lastGPSPoint == null) {
                     pathPoints.add(gpsPoint);
                 } else {
-                    double distance = distanceBetween(lastGPSPoint, gpsPoint);
+                    double distance = GeoPathUtils.distanceBetween(lastGPSPoint, gpsPoint);
                     if (distance > 1.0) {
                         pathPoints.add(gpsPoint);
                     }
@@ -737,10 +705,6 @@ public class MapFragment extends Fragment implements SensorEventListener {
         if (!isTracking && accuracy < 20) {
             currentPosition = gpsPoint;
         }
-    }
-
-    private double distanceBetween(GeoPoint p1, GeoPoint p2) {
-        return p1.distanceToAsDouble(p2);
     }
 
     @Override
@@ -884,43 +848,14 @@ public class MapFragment extends Fragment implements SensorEventListener {
         
         isManualMode = turnModePrefs.getTurnMode() == TurnModePreferences.TurnMode.MANUAL;
         updateTurnModeUI();
-        
-        try {
-            requireContext().registerReceiver(screenStateReceiver, screenStateFilter);
-        } catch (Exception ignored) {}
     }
 
     @Override
     public void onPause() {
         super.onPause();
         mapView.onPause();
-        // Keep sensors registered for background tracking
-        // sensorManager.unregisterListener(this);
-        
-        try {
-            requireContext().unregisterReceiver(screenStateReceiver);
-        } catch (Exception ignored) {}
-        
         stopLocationUpdates();
     }
-
-    private boolean isScreenOn = true;
-    private final IntentFilter screenStateFilter = new IntentFilter();
-    {
-        screenStateFilter.addAction(Intent.ACTION_SCREEN_ON);
-        screenStateFilter.addAction(Intent.ACTION_SCREEN_OFF);
-    }
-
-    private final BroadcastReceiver screenStateReceiver = new BroadcastReceiver() {
-        @Override
-        public void onReceive(Context context, Intent intent) {
-            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
-                isScreenOn = false;
-            } else if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
-                isScreenOn = true;
-            }
-        }
-    };
 
     private void toggleAddMarkerMode() {
         isAddingMarker = !isAddingMarker;

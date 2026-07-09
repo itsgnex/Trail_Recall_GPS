@@ -47,10 +47,14 @@ import java.util.List;
 import java.util.Locale;
 
 import nisargpatel.deadreckoning.R;
+import nisargpatel.deadreckoning.ReturnGuidancePhrases;
+import nisargpatel.deadreckoning.ReturnGuidancePhrases.Direction;
 import nisargpatel.deadreckoning.model.Trip;
 import nisargpatel.deadreckoning.sensor.DeadReckoningEngine;
 import nisargpatel.deadreckoning.sensor.PreciseHeadingEstimator;
 import nisargpatel.deadreckoning.storage.TripStorage;
+import nisargpatel.deadreckoning.util.GeoPathUtils;
+import nisargpatel.deadreckoning.trail.TrailSpeakBus;
 
 public class MainNavigationActivity extends AppCompatActivity implements SensorEventListener {
 
@@ -81,7 +85,6 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private TextView textRouteGuide;
     private Button buttonStartStop;
     private Button buttonPause;
-    private Button buttonCalibrate;
     private Button buttonReset;
     private Button buttonReturn;
     private FloatingActionButton buttonCenterMap;
@@ -93,14 +96,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private GeoPoint currentPosition = null;
     private GeoPoint startPosition = null;
     private GeoPoint lastGPSPoint = null;
-    private GeoPoint lastDeadReckoningPoint = null;
-
     private boolean isTracking = false;
     private boolean isPaused = false;
     private boolean isReturnMode = false;
     private boolean useGPSForTrace = false;
-    private long lastGPSMoveTime = 0;
-    private double lastDeadReckoningDistance = 0;
     private int returnRouteIndex = -1;
     private boolean isViewMode = false;
     private boolean autoReturnMode = false;
@@ -108,12 +107,20 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private Trip latestSavedTrip = null;
     private TripStorage tripStorage;
 
+    private Direction lastGuidanceDirection = null;
+    private String lastGuidancePhrase = null;
+    private String lastSpokenGuidance = null;
+    private int initialReturnRouteIndex = -1;
+    private boolean hasAnnouncedArrival = false;
+    private boolean hasSpokenInitialFacing = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main_navigation);
 
         tripStorage = new TripStorage(this);
+        TrailSpeakBus.init(this);
         
         isViewMode = getIntent().getBooleanExtra("view_mode", false);
         autoReturnMode = getIntent().getBooleanExtra("auto_return_mode", false);
@@ -207,9 +214,6 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void configureViewModeUi() {
-        if (buttonCalibrate != null) {
-            buttonCalibrate.setVisibility(View.GONE);
-        }
         if (buttonReset != null) {
             buttonReset.setVisibility(View.GONE);
         }
@@ -241,7 +245,6 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
         buttonStartStop = findViewById(R.id.buttonStartStop);
         buttonPause = findViewById(R.id.buttonPause);
-        buttonCalibrate = findViewById(R.id.buttonCalibrate);
         buttonReset = findViewById(R.id.buttonReset);
         buttonReturn = findViewById(R.id.buttonReturn);
         buttonCenterMap = findViewById(R.id.buttonCenterMap);
@@ -249,7 +252,6 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         cardDirection = findViewById(R.id.cardDirection);
 
         buttonStartStop.setOnClickListener(v -> toggleTracking());
-        buttonCalibrate.setOnClickListener(v -> showCalibrationDialog());
         buttonReset.setOnClickListener(v -> resetTracking());
         buttonReturn.setOnClickListener(v -> startReturnNavigation());
         buttonCenterMap.setOnClickListener(v -> centerOnCurrentPosition());
@@ -404,7 +406,6 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
         if (accuracy < 15) {
             useGPSForTrace = true;
-            lastGPSMoveTime = System.currentTimeMillis();
         } else if (accuracy < 25) {
             useGPSForTrace = accuracy < 20;
         } else {
@@ -421,19 +422,13 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 if (lastGPSPoint == null) {
                     pathPoints.add(gpsPoint);
                 } else {
-                    double distance = distanceBetween(lastGPSPoint, gpsPoint);
+                    double distance = GeoPathUtils.distanceBetween(lastGPSPoint, gpsPoint);
                     if (distance > 1.0) {
                         pathPoints.add(gpsPoint);
                     }
                 }
                 lastGPSPoint = gpsPoint;
                 currentPosition = gpsPoint;
-                
-                if (lastDeadReckoningPoint == null) {
-                    lastDeadReckoningPoint = gpsPoint;
-                    lastDeadReckoningDistance = deadReckoningEngine.getDistance();
-                }
-                
                 updatePathOnMap();
             }
 
@@ -446,10 +441,6 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (!isTracking && accuracy < 10) {
             currentPosition = gpsPoint;
         }
-    }
-
-    private double distanceBetween(GeoPoint p1, GeoPoint p2) {
-        return p1.distanceToAsDouble(p2);
     }
 
     private void toggleTracking() {
@@ -469,8 +460,6 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         pathPoints.clear();
         startPosition = null;
         lastGPSPoint = null;
-        lastDeadReckoningPoint = null;
-        lastDeadReckoningDistance = 0;
         if (textRouteGuide != null) {
             textRouteGuide.setText("Route guide: recording route...");
         }
@@ -508,6 +497,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         isPaused = false;
         returnRouteIndex = -1;
         activeReturnRoute.clear();
+        resetGuidancePhrases();
         deadReckoningEngine.stop();
 
         if (buttonStartStop != null) {
@@ -552,7 +542,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
     private Trip buildSavedTrip() {
         List<GeoPoint> recordedPath = new ArrayList<>();
-        appendUniquePoints(recordedPath, pathPoints);
+        GeoPathUtils.appendUniquePoints(recordedPath, pathPoints);
 
         if (recordedPath.size() < 2) {
             return null;
@@ -564,28 +554,6 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         trip.setTotalSteps(deadReckoningEngine.getStepCount());
         trip.finish();
         return trip;
-    }
-
-    private void appendUniquePoints(List<GeoPoint> destination, List<GeoPoint> source) {
-        if (source == null || source.isEmpty()) {
-            return;
-        }
-
-        for (GeoPoint point : source) {
-            if (point == null) {
-                continue;
-            }
-
-            if (destination.isEmpty()) {
-                destination.add(point);
-                continue;
-            }
-
-            GeoPoint last = destination.get(destination.size() - 1);
-            if (last.distanceToAsDouble(point) > 0.5) {
-                destination.add(point);
-            }
-        }
     }
 
     private void startReturnNavigation() {
@@ -614,14 +582,14 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
         viewingTrip = routeTrip;
         activeReturnRoute = new ArrayList<>(route);
+        resetGuidancePhrases();
         isReturnMode = true;
         isTracking = true;
         isPaused = false;
-        returnRouteIndex = activeReturnRoute.size() - 1;
-        currentPosition = activeReturnRoute.get(returnRouteIndex);
-        lastDeadReckoningPoint = currentPosition;
+        returnRouteIndex = -1;
+        initialReturnRouteIndex = -1;
+        hasAnnouncedArrival = false;
         deadReckoningEngine.start();
-        lastDeadReckoningDistance = deadReckoningEngine.getDistance();
 
         if (buttonStartStop != null) {
             buttonStartStop.setVisibility(View.VISIBLE);
@@ -638,7 +606,6 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             textRouteGuide.setText("Route guide: route loaded — follow the arrow back");
         }
 
-        updateReturnGuidance(currentPosition);
         updatePathOnMap();
         fitRouteOnMap(activeReturnRoute);
         enableLocationOverlayIfNeeded();
@@ -650,6 +617,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, LOCATION_PERMISSION_REQUEST);
         }
         Toast.makeText(this, R.string.return_navigation_started, Toast.LENGTH_SHORT).show();
+        speakGuidanceOnce(getString(R.string.nav_speech_started));
     }
 
     private void updateReturnGuidance(GeoPoint position) {
@@ -663,22 +631,28 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
 
         int snappedIndex = Math.max(0, Math.min(snap.segmentIndex, activeReturnRoute.size() - 1));
-        if (returnRouteIndex < 0 || snappedIndex < returnRouteIndex) {
+        boolean firstGpsFix = initialReturnRouteIndex < 0;
+        if (firstGpsFix) {
+            initialReturnRouteIndex = snappedIndex;
+            returnRouteIndex = snappedIndex;
+        } else if (snappedIndex < returnRouteIndex) {
             returnRouteIndex = snappedIndex;
         }
 
         GeoPoint routeStart = activeReturnRoute.get(0);
-        if (returnRouteIndex <= 0 || position.distanceToAsDouble(routeStart) < 15.0) {
-            returnRouteIndex = 0;
-            textRouteGuide.setText(R.string.return_complete);
-            textCalibrationStatus.setText(getString(R.string.return_complete));
-            if (cardDirection != null) {
-                cardDirection.setVisibility(View.VISIBLE);
-            }
-            if (imageDirectionArrow != null) {
-                imageDirectionArrow.setRotation(0f);
-            }
+        if (firstGpsFix && initialReturnRouteIndex <= 0
+                && position.distanceToAsDouble(routeStart) < 20.0) {
+            announceReturnArrival(getString(R.string.nav_speech_already_at_start));
             return;
+        }
+        if (returnRouteIndex <= 0 && initialReturnRouteIndex > 0) {
+            announceReturnArrival(getString(R.string.nav_speech_arrived));
+            return;
+        }
+
+        if (firstGpsFix && initialReturnRouteIndex > 0 && !hasSpokenInitialFacing) {
+            hasSpokenInitialFacing = true;
+            speakGuidanceOnce(getString(R.string.nav_speech_face_direction));
         }
 
         int nextIndex = returnRouteIndex - 1;
@@ -689,22 +663,21 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         double remainingMeters = remainingDistanceToStart(returnRouteIndex);
         int etaMinutes = (int) Math.max(1, Math.round(remainingMeters / 80.0));
 
-        String turnText;
-        if (snap.distanceMeters > 20) {
-            turnText = "snap back to trail";
-        } else if (Math.abs(turnDelta) < 20) {
-            turnText = "go straight";
-        } else if (turnDelta > 0) {
-            turnText = "turn right";
-        } else {
-            turnText = "turn left";
+        boolean offRoute = snap.distanceMeters > 20;
+        Direction direction = ReturnGuidancePhrases.directionFor(turnDelta, offRoute);
+        Direction previousDirection = lastGuidanceDirection;
+        String turnText = phraseForDirection(direction);
+        if (hasSpokenInitialFacing && direction != previousDirection) {
+            speakGuidanceOnce(turnText);
         }
 
         String guide = String.format(Locale.getDefault(),
-                "Route guide: %s | %.0f m to start (~%d min)",
+                "%s  ·  %.0f m to start (~%d min)",
                 turnText, remainingMeters, etaMinutes);
         textRouteGuide.setText(guide);
-        textCalibrationStatus.setText(String.format(Locale.getDefault(), "On route: %.1f m snap", snap.distanceMeters));
+        textCalibrationStatus.setText(String.format(Locale.getDefault(),
+                offRoute ? "%.0f m off trail" : "On route · %.0f m snap",
+                snap.distanceMeters));
 
         if (cardDirection != null) {
             cardDirection.setVisibility(View.VISIBLE);
@@ -712,6 +685,49 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (imageDirectionArrow != null) {
             imageDirectionArrow.setRotation((float) turnDelta);
         }
+    }
+
+    private void resetGuidancePhrases() {
+        lastGuidanceDirection = null;
+        lastGuidancePhrase = null;
+        lastSpokenGuidance = null;
+        initialReturnRouteIndex = -1;
+        hasAnnouncedArrival = false;
+        hasSpokenInitialFacing = false;
+    }
+
+    private void announceReturnArrival(String message) {
+        if (hasAnnouncedArrival) {
+            return;
+        }
+        hasAnnouncedArrival = true;
+        returnRouteIndex = 0;
+        textRouteGuide.setText(R.string.return_complete);
+        textCalibrationStatus.setText(getString(R.string.return_complete));
+        if (cardDirection != null) {
+            cardDirection.setVisibility(View.VISIBLE);
+        }
+        if (imageDirectionArrow != null) {
+            imageDirectionArrow.setRotation(0f);
+        }
+        speakGuidanceOnce(message);
+    }
+
+    private void speakGuidanceOnce(String text) {
+        if (text == null || text.equals(lastSpokenGuidance)) {
+            return;
+        }
+        lastSpokenGuidance = text;
+        TrailSpeakBus.speak(text);
+    }
+
+    /** Keeps the same phrase until the direction type changes, so text does not flicker every GPS tick. */
+    private String phraseForDirection(Direction direction) {
+        if (direction != lastGuidanceDirection) {
+            lastGuidanceDirection = direction;
+            lastGuidancePhrase = ReturnGuidancePhrases.pick(direction);
+        }
+        return lastGuidancePhrase;
     }
 
     private double remainingDistanceToStart(int routeIndex) {
@@ -863,10 +879,6 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 }
             }
         });
-    }
-
-    private void showCalibrationDialog() {
-        // Implement calibration dialog if needed
     }
 
     @Override

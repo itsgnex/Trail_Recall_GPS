@@ -17,6 +17,14 @@
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:allowBackup="true"
@@ -107,6 +115,13 @@
             android:exported="false">
         </activity>
         <activity
+            android:name="nisargpatel.deadreckoning.activity.MentraLiveActivity"
+            android:label="@string/title_activity_mentra_live"
+            android:configChanges="orientation|keyboardHidden|screenSize"
+            android:screenOrientation="portrait"
+            android:exported="false">
+        </activity>
+        <activity
             android:name="nisargpatel.deadreckoning.activity.HistoryActivity"
             android:label="@string/nav_history"
             android:configChanges="orientation|keyboardHidden|screenSize"
@@ -127,6 +142,11 @@
             android:screenOrientation="portrait"
             android:exported="false">
         </activity>
+        <service
+            android:name="nisargpatel.deadreckoning.trail.TrailRecordingService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+
         <activity
             android:name="nisargpatel.deadreckoning.activity.MainNavigationActivity"
             android:label="@string/nav_map"

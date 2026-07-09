@@ -34,7 +34,6 @@ import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import nisargpatel.deadreckoning.R;
-import nisargpatel.deadreckoning.extra.ExtraFunctions;
 import nisargpatel.deadreckoning.preferences.StepCounterPreferences;
 import nisargpatel.deadreckoning.sensor.EnhancedStepCounter;
 
