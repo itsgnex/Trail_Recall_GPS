@@ -11,14 +11,26 @@ import nisargpatel.deadreckoning.R;
 
 public class DebugToolsActivity extends ListActivity {
 
-    private static final String[] debugToolsList = {"Step Counter", "Heading Test", "Data Collector", "Mentra Live Glasses"};
+    private static final String[] DEBUG_TOOLS_LIST = {
+            "Step Counter",
+            "Heading Test",
+            "Data Collector",
+            "Mentra Live Glasses",
+            "Developer Route Builder",
+            "Saved Routes",
+            "Sim: Straight Route",
+            "Sim: Y Junction Left",
+            "Sim: Y Junction Right",
+            "Sim: Wrong Turn",
+            "Sim: Loop Route",
+            "Sim: Same Junction Twice"
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_debug_tools);
-
-        setListAdapter(new ArrayAdapter<>(DebugToolsActivity.this, android.R.layout.simple_list_item_1, debugToolsList));
+        setListAdapter(new ArrayAdapter<>(DebugToolsActivity.this, android.R.layout.simple_list_item_1, DEBUG_TOOLS_LIST));
     }
 
     @Override
@@ -26,25 +38,51 @@ public class DebugToolsActivity extends ListActivity {
         super.onListItemClick(l, v, position, id);
 
         switch (position) {
-            case 0: { //step counter
-                Intent myIntent = new Intent(DebugToolsActivity.this, StepCountActivity.class);
-                startActivity(myIntent);
+            case 0:
+                startActivity(new Intent(DebugToolsActivity.this, StepCountActivity.class));
                 break;
-            } case 1: { //heading test
-                Intent myIntent = new Intent(DebugToolsActivity.this, HeadingActivity.class);
-                startActivity(myIntent);
+            case 1:
+                startActivity(new Intent(DebugToolsActivity.this, HeadingActivity.class));
                 break;
-            } case 2: { //data collector
-     Intent myIntent = new Intent(DebugToolsActivity.this, DataCollectActivity.class);
-     startActivity(myIntent);
-     break;
- }
- case 3: { // mentra live
-     Intent myIntent = new Intent(DebugToolsActivity.this, MentraLiveActivity.class);
-     startActivity(myIntent);
-     break;
- }
- }
+            case 2:
+                startActivity(new Intent(DebugToolsActivity.this, DataCollectActivity.class));
+                break;
+            case 3:
+                startActivity(new Intent(DebugToolsActivity.this, MentraLiveActivity.class));
+                break;
+            case 4:
+                startActivity(new Intent(DebugToolsActivity.this, DeveloperRouteBuilderActivity.class));
+                break;
+            case 5:
+                startActivity(new Intent(DebugToolsActivity.this, DeveloperRouteLibraryActivity.class));
+                break;
+            case 6:
+                openSimulation("straight_route.json");
+                break;
+            case 7:
+                openSimulation("y_junction_left.json");
+                break;
+            case 8:
+                openSimulation("y_junction_right.json");
+                break;
+            case 9:
+                openSimulation("wrong_turn.json");
+                break;
+            case 10:
+                openSimulation("loop_route.json");
+                break;
+            case 11:
+                openSimulation("route_passing_same_junction_twice.json");
+                break;
+            default:
+                break;
+        }
+    }
 
- }
- }
+    private void openSimulation(String assetName) {
+        Intent intent = new Intent(DebugToolsActivity.this, MainNavigationActivity.class);
+        intent.putExtra("simulation_mode", true);
+        intent.putExtra("simulation_route_name", assetName);
+        startActivity(intent);
+    }
+}

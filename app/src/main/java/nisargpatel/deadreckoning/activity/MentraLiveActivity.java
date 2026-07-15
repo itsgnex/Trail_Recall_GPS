@@ -309,7 +309,7 @@ public class MentraLiveActivity extends AppCompatActivity {
         bindViews();
         setupButtons();
         if (etStreamUrl.getText().toString().trim().isEmpty()) {
-            etStreamUrl.setText("rtmp://192.168.1.65:1935/live/mentra-live");
+            etStreamUrl.setText("rtmp://10.18.15.85:1935/live/mentra-live");
         }
 
         sdk = MentraBluetoothSdk.create(getApplicationContext(), new MentraBluetoothSdkConfig(), listener);
@@ -861,7 +861,7 @@ public class MentraLiveActivity extends AppCompatActivity {
 
     private String backendAudioBaseUrl() {
         String streamUrl = etStreamUrl == null ? "" : etStreamUrl.getText().toString().trim();
-        String host = "192.168.1.65";
+        String host = "10.18.15.85";
         if (streamUrl.startsWith("rtmp://")) {
             String remainder = streamUrl.substring("rtmp://".length());
             int slash = remainder.indexOf('/');
@@ -1138,7 +1138,7 @@ public class MentraLiveActivity extends AppCompatActivity {
             btnToggleStream.setText(streamRequested ? "Stop stream" : "Start stream");
         }
         if (tvStreamStatus != null) {
-            String rtmp = etStreamUrl == null ? "rtmp://192.168.1.65:1935/live/mentra-live" : etStreamUrl.getText().toString().trim();
+            String rtmp = etStreamUrl == null ? "rtmp://10.18.15.85:1935/live/mentra-live" : etStreamUrl.getText().toString().trim();
             String preview = rtmp.replaceFirst("^rtmp://", "http://").replace(":1935/", ":8888/") + "/index.m3u8";
             tvStreamStatus.setText(streamRequested
                     ? "Streaming to backend: " + rtmp + "\nPreview: " + preview

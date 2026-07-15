@@ -180,6 +180,18 @@
 
                 </LinearLayout>
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/buttonSimulationMode"
+                    style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_gravity="end"
+                    android:layout_marginTop="8dp"
+                    android:text="Simulation Mode"
+                    android:textAllCaps="false"
+                    android:textSize="11sp"
+                    app:cornerRadius="18dp" />
+
             </LinearLayout>
 
         </com.google.android.material.card.MaterialCardView>

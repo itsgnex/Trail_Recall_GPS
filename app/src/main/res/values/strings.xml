@@ -57,6 +57,8 @@
     <string name="debug_tools">Debug Tools</string>
     <string name="title_activity_debug_tools">DebugToolsActivity</string>
     <string name="title_activity_mentra_live">Mentra Live Glasses</string>
+    <string name="title_activity_developer_route_builder">Developer Route Builder</string>
+    <string name="title_activity_developer_route_library">Saved Routes</string>
     <string name="title_activity_qr_code_scanner">QR Code Scanner</string>
     <string name="delete_user">Delete User</string>
     <string name="title_activity_testing_activity_ignore">TestingActivityIgnore</string>

@@ -1,0 +1,9 @@
+{
+  "name": "Wrong Turn",
+  "points": [
+    { "latitude": 49.28270, "longitude": -123.12070 },
+    { "latitude": 49.28285, "longitude": -123.12070 },
+    { "latitude": 49.28290, "longitude": -123.12058 },
+    { "latitude": 49.28300, "longitude": -123.12058 }
+  ]
+}

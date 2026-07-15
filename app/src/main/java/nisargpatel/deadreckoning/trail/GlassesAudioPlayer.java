@@ -31,7 +31,7 @@ public final class GlassesAudioPlayer {
     private static final String TAG = "GlassesAudioPlayer";
     private static final String PREFS = "GlassesAudioPlayer";
     private static final String KEY_MAC_HOST = "mac_host";
-    private static final String DEFAULT_MAC_HOST = "192.168.1.65";
+    private static final String DEFAULT_MAC_HOST = "10.18.15.85";
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static MediaPlayer activePlayer;

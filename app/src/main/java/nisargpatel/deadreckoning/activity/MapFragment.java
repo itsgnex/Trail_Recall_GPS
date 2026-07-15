@@ -10,6 +10,7 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.location.Location;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Looper;
 import android.view.LayoutInflater;
@@ -92,6 +93,7 @@ public class MapFragment extends Fragment implements SensorEventListener {
     private TextView textTurnIndicator;
     private MaterialButton buttonModeToggle;
     private MaterialButton buttonGPSCalibrate;
+    private MaterialButton buttonSimulationMode;
     private MaterialCardView cardTurn;
     private LinearLayout manualTurnControls;
 
@@ -167,6 +169,7 @@ public class MapFragment extends Fragment implements SensorEventListener {
         textTurnIndicator = view.findViewById(R.id.textTurnIndicator);
         buttonModeToggle = view.findViewById(R.id.buttonModeToggle);
         buttonGPSCalibrate = view.findViewById(R.id.buttonGPSCalibrate);
+        buttonSimulationMode = view.findViewById(R.id.buttonSimulationMode);
         cardTurn = view.findViewById(R.id.cardTurn);
         manualTurnControls = view.findViewById(R.id.manualTurnControls);
 
@@ -188,6 +191,11 @@ public class MapFragment extends Fragment implements SensorEventListener {
         buttonConfirmDial = view.findViewById(R.id.buttonConfirmDial);
 
         buttonModeToggle.setOnClickListener(v -> toggleTurnMode());
+
+        if (buttonSimulationMode != null) {
+            buttonSimulationMode.setOnClickListener(v ->
+                    startActivity(new Intent(requireContext(), DebugToolsActivity.class)));
+        }
         
         if (buttonNoGPS != null) {
             buttonNoGPS.setOnClickListener(v -> toggleNoGPSMode());

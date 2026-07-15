@@ -1,6 +1,7 @@
 package nisargpatel.deadreckoning.model;
 
 import org.osmdroid.util.GeoPoint;
+import nisargpatel.deadreckoning.model.DecisionPoint;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -24,6 +25,9 @@ public class Trip {
     private List<GeoPoint> pathPoints;
     private List<Long> pathTimestamps;
     private List<TurnEvent> turnEvents;
+    private List<DecisionPoint> decisionPoints;
+    private int osmCacheVersion;
+    private String osmRawJson;
     private boolean isExported;
     
     public Trip() {
@@ -31,6 +35,7 @@ public class Trip {
         this.pathPoints = new ArrayList<>();
         this.pathTimestamps = new ArrayList<>();
         this.turnEvents = new ArrayList<>();
+        this.decisionPoints = new ArrayList<>();
         this.startTime = System.currentTimeMillis();
     }
     
@@ -43,6 +48,7 @@ public class Trip {
         if (pathPoints == null) pathPoints = new ArrayList<>();
         if (pathTimestamps == null) pathTimestamps = new ArrayList<>();
         if (turnEvents == null) turnEvents = new ArrayList<>();
+        if (decisionPoints == null) decisionPoints = new ArrayList<>();
     }
     
     public void addPoint(GeoPoint point) {
@@ -273,6 +279,31 @@ public class Trip {
         return turnEvents; 
     }
     public void setTurnEvents(List<TurnEvent> turnEvents) { this.turnEvents = turnEvents; }
+
+    public List<DecisionPoint> getDecisionPoints() {
+        ensureListsInitialized();
+        return decisionPoints;
+    }
+
+    public void setDecisionPoints(List<DecisionPoint> decisionPoints) {
+        this.decisionPoints = decisionPoints;
+    }
+
+    public int getOsmCacheVersion() {
+        return osmCacheVersion;
+    }
+
+    public void setOsmCacheVersion(int osmCacheVersion) {
+        this.osmCacheVersion = osmCacheVersion;
+    }
+
+    public String getOsmRawJson() {
+        return osmRawJson;
+    }
+
+    public void setOsmRawJson(String osmRawJson) {
+        this.osmRawJson = osmRawJson;
+    }
     
     public boolean isExported() { return isExported; }
     public void setExported(boolean exported) { isExported = exported; }

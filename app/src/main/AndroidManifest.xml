@@ -115,6 +115,18 @@
             android:exported="false">
         </activity>
         <activity
+            android:name="nisargpatel.deadreckoning.activity.DeveloperRouteBuilderActivity"
+            android:label="@string/title_activity_developer_route_builder"
+            android:configChanges="orientation|keyboardHidden|screenSize"
+            android:screenOrientation="portrait"
+            android:exported="false" />
+        <activity
+            android:name="nisargpatel.deadreckoning.activity.DeveloperRouteLibraryActivity"
+            android:label="@string/title_activity_developer_route_library"
+            android:configChanges="orientation|keyboardHidden|screenSize"
+            android:screenOrientation="portrait"
+            android:exported="false" />
+        <activity
             android:name="nisargpatel.deadreckoning.activity.MentraLiveActivity"
             android:label="@string/title_activity_mentra_live"
             android:configChanges="orientation|keyboardHidden|screenSize"

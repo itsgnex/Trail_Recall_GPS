@@ -17,9 +17,6 @@ import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.google.android.material.card.MaterialCardView;
-import com.google.android.material.floatingactionbutton.FloatingActionButton;
-
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
@@ -28,30 +25,47 @@ import androidx.core.content.ContextCompat;
 
 import com.google.android.gms.location.FusedLocationProviderClient;
 import com.google.android.gms.location.LocationCallback;
-import com.google.android.gms.location.LocationRequest;
-import com.google.android.gms.location.LocationResult;
-import com.google.android.gms.location.LocationServices;
-import com.google.android.gms.location.Priority;
+import com.google.android.material.card.MaterialCardView;
+import com.google.android.material.floatingactionbutton.FloatingActionButton;
 
 import org.osmdroid.api.IMapController;
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory;
 import org.osmdroid.util.BoundingBox;
 import org.osmdroid.util.GeoPoint;
 import org.osmdroid.views.MapView;
+import org.osmdroid.views.overlay.Overlay;
+import org.osmdroid.views.overlay.Marker;
 import org.osmdroid.views.overlay.Polyline;
 import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider;
 import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
 import nisargpatel.deadreckoning.R;
 import nisargpatel.deadreckoning.ReturnGuidancePhrases;
 import nisargpatel.deadreckoning.ReturnGuidancePhrases.Direction;
+import nisargpatel.deadreckoning.model.Branch;
+import nisargpatel.deadreckoning.model.DecisionPoint;
+import nisargpatel.deadreckoning.model.RouteStatus;
 import nisargpatel.deadreckoning.model.Trip;
+import nisargpatel.deadreckoning.navigation.GuidanceResult;
+import nisargpatel.deadreckoning.navigation.LocationProvider;
+import nisargpatel.deadreckoning.navigation.NavigationEngine;
+import nisargpatel.deadreckoning.navigation.NavigationLocation;
+import nisargpatel.deadreckoning.navigation.NavigationState;
+import nisargpatel.deadreckoning.navigation.RealGpsLocationProvider;
+import nisargpatel.deadreckoning.navigation.SimulationLocationProvider;
 import nisargpatel.deadreckoning.sensor.DeadReckoningEngine;
 import nisargpatel.deadreckoning.sensor.PreciseHeadingEstimator;
+import nisargpatel.deadreckoning.storage.DeveloperRouteStorage;
+import nisargpatel.deadreckoning.storage.OsmCacheManager;
+import nisargpatel.deadreckoning.storage.OsmCacheManager.OsmSnapshot;
+import nisargpatel.deadreckoning.storage.OsmJunctionDetector;
+import nisargpatel.deadreckoning.storage.SimulationRouteLoader;
 import nisargpatel.deadreckoning.storage.TripStorage;
 import nisargpatel.deadreckoning.util.GeoPathUtils;
 import nisargpatel.deadreckoning.trail.TrailSpeakBus;
@@ -63,6 +77,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private MapView mapView;
     private MyLocationNewOverlay locationOverlay;
     private Polyline pathOverlay;
+    private Marker simulationMarker;
     
     private FusedLocationProviderClient fusedLocationClient;
     private LocationCallback locationCallback;
@@ -72,6 +87,13 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private Sensor sensorMagnetic;
     private Sensor sensorGyroscope;
     private Sensor sensorLinearAcceleration;
+
+    private NavigationEngine navigationEngine;
+    private NavigationState navigationState;
+    private LocationProvider locationProvider;
+    private RealGpsLocationProvider realGpsLocationProvider;
+    private SimulationLocationProvider simulationLocationProvider;
+    private OsmCacheManager osmCacheManager;
 
     private DeadReckoningEngine deadReckoningEngine;
     private PreciseHeadingEstimator headingEstimator;
@@ -83,6 +105,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private TextView textCalibrationStatus;
     private TextView textCoordinates;
     private TextView textRouteGuide;
+    private TextView textResearchBanner;
     private Button buttonStartStop;
     private Button buttonPause;
     private Button buttonReset;
@@ -93,6 +116,8 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
     private List<GeoPoint> pathPoints = new ArrayList<>();
     private List<GeoPoint> activeReturnRoute = new ArrayList<>();
+    private List<DecisionPoint> activeDecisionPoints = new ArrayList<>();
+    private final List<Overlay> decisionOverlays = new ArrayList<>();
     private GeoPoint currentPosition = null;
     private GeoPoint startPosition = null;
     private GeoPoint lastGPSPoint = null;
@@ -103,6 +128,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private int returnRouteIndex = -1;
     private boolean isViewMode = false;
     private boolean autoReturnMode = false;
+    private boolean isSimulationMode = false;
+    private boolean simulationPlaying = false;
+    private String simulationRouteAssetName = "straight_route.json";
+    private String simulationRouteId = null;
     private Trip viewingTrip = null;
     private Trip latestSavedTrip = null;
     private TripStorage tripStorage;
@@ -120,18 +149,30 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         setContentView(R.layout.activity_main_navigation);
 
         tripStorage = new TripStorage(this);
+        osmCacheManager = new OsmCacheManager(this);
         TrailSpeakBus.init(this);
         
         isViewMode = getIntent().getBooleanExtra("view_mode", false);
         autoReturnMode = getIntent().getBooleanExtra("auto_return_mode", false);
+        isSimulationMode = getIntent().getBooleanExtra("simulation_mode", false);
+        String routeName = getIntent().getStringExtra("simulation_route_name");
+        if (routeName != null && !routeName.isEmpty()) {
+            simulationRouteAssetName = routeName;
+        }
+        String routeId = getIntent().getStringExtra("simulation_route_id");
+        if (routeId != null && !routeId.isEmpty()) {
+            simulationRouteId = routeId;
+        }
         
         initializeViews();
         initializeSensors();
-        initializeLocation();
         initializeMap();
         initializeEngine();
+        initializeNavigation();
         
-        if (isViewMode) {
+        if (isSimulationMode) {
+            loadSimulationRoute();
+        } else if (isViewMode) {
             if (loadTripForView()) {
                 configureViewModeUi();
                 if (autoReturnMode) {
@@ -147,6 +188,8 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             public void handleOnBackPressed() {
                 if (isReturnMode) {
                     stopReturnNavigation();
+                } else if (isSimulationMode && simulationPlaying) {
+                    stopSimulation();
                 } else if (isTracking) {
                     Toast.makeText(MainNavigationActivity.this,
                             R.string.stop_tracking_before_back, Toast.LENGTH_SHORT).show();
@@ -242,6 +285,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         textCalibrationStatus = findViewById(R.id.textCalibrationStatus);
         textCoordinates = findViewById(R.id.textCoordinates);
         textRouteGuide = findViewById(R.id.textRouteGuide);
+        textResearchBanner = findViewById(R.id.textResearchBanner);
 
         buttonStartStop = findViewById(R.id.buttonStartStop);
         buttonPause = findViewById(R.id.buttonPause);
@@ -252,12 +296,34 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         cardDirection = findViewById(R.id.cardDirection);
 
         buttonStartStop.setOnClickListener(v -> toggleTracking());
-        buttonReset.setOnClickListener(v -> resetTracking());
-        buttonReturn.setOnClickListener(v -> startReturnNavigation());
+        buttonReset.setOnClickListener(v -> {
+            if (isSimulationMode) {
+                restartSimulation();
+            } else {
+                resetTracking();
+            }
+        });
+        buttonReturn.setOnClickListener(v -> {
+            if (isSimulationMode) {
+                jumpToNextJunction();
+            } else {
+                startReturnNavigation();
+            }
+        });
         buttonCenterMap.setOnClickListener(v -> centerOnCurrentPosition());
         
         if (buttonPause != null) {
-            buttonPause.setOnClickListener(v -> togglePause());
+            buttonPause.setOnClickListener(v -> {
+                if (isSimulationMode) {
+                    cycleSimulationSpeed();
+                } else {
+                    togglePause();
+                }
+            });
+        }
+
+        if (isSimulationMode && textResearchBanner != null) {
+            textResearchBanner.setText("SIMULATION MODE");
         }
     }
     
@@ -283,6 +349,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         sensorGyroscope = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         sensorLinearAcceleration = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
 
+        if (isSimulationMode) {
+            return;
+        }
+
         if (!isViewMode || isReturnMode) {
             registerSensors();
         }
@@ -301,20 +371,6 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (sensorLinearAcceleration != null) {
             sensorManager.registerListener(this, sensorLinearAcceleration, SensorManager.SENSOR_DELAY_FASTEST);
         }
-    }
-
-    private void initializeLocation() {
-        fusedLocationClient = LocationServices.getFusedLocationProviderClient(this);
-
-        locationCallback = new LocationCallback() {
-            @Override
-            public void onLocationResult(@NonNull LocationResult locationResult) {
-                Location location = locationResult.getLastLocation();
-                if (location != null) {
-                    handleGPSUpdate(location);
-                }
-            }
-        };
     }
 
     private void initializeMap() {
@@ -336,6 +392,9 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
     private void enableLocationOverlayIfNeeded() {
         if (locationOverlay != null) {
+            return;
+        }
+        if (isSimulationMode) {
             return;
         }
         if (isViewMode && !isReturnMode) {
@@ -363,9 +422,22 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private void initializeEngine() {
         deadReckoningEngine = new DeadReckoningEngine();
         headingEstimator = new PreciseHeadingEstimator();
+        navigationEngine = new NavigationEngine();
+        navigationState = new NavigationState();
+        realGpsLocationProvider = new RealGpsLocationProvider(this);
+        simulationLocationProvider = new SimulationLocationProvider(this);
+        osmCacheManager = osmCacheManager != null ? osmCacheManager : new OsmCacheManager(this);
+    }
+
+    private void initializeNavigation() {
+        locationProvider = isSimulationMode ? simulationLocationProvider : realGpsLocationProvider;
     }
 
     private void checkPermissions() {
+        if (isSimulationMode) {
+            startLocationUpdates();
+            return;
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
                 != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, LOCATION_PERMISSION_REQUEST);
@@ -375,34 +447,56 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
     }
 
-    @SuppressLint("MissingPermission")
     private void startLocationUpdates() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED) {
-            LocationRequest request = new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000)
-                    .setMinUpdateIntervalMillis(500)
-                    .build();
-            fusedLocationClient.requestLocationUpdates(request, locationCallback, getMainLooper());
-            fusedLocationClient.getLastLocation().addOnSuccessListener(location -> {
-                if (location != null) handleGPSUpdate(location);
-            });
+        if (locationProvider == null) {
+            return;
         }
+        if (isSimulationMode) {
+            simulationPlaying = true;
+        }
+        locationProvider.start(this::handleNavigationLocation);
     }
 
     private void stopLocationUpdates() {
-        if (fusedLocationClient != null && locationCallback != null) {
-            fusedLocationClient.removeLocationUpdates(locationCallback);
+        if (locationProvider != null) {
+            locationProvider.stop();
         }
     }
 
-    private void handleGPSUpdate(Location location) {
+    private void handleNavigationLocation(NavigationLocation location) {
         if (isPaused) return;
-        
-        GeoPoint gpsPoint = new GeoPoint(location.getLatitude(), location.getLongitude());
+        if (location == null) {
+            return;
+        }
 
-        double accuracy = location.getAccuracy();
-        textGPSAccuracy.setText(String.format(Locale.getDefault(), "%.1f m", accuracy));
-        textCoordinates.setText(String.format(Locale.getDefault(), "%.6f, %.6f", location.getLatitude(), location.getLongitude()));
+        GeoPoint gpsPoint = location.toGeoPoint();
+        currentPosition = gpsPoint;
+
+        double accuracy = location.getAccuracyMeters();
+        if (textGPSAccuracy != null) {
+            textGPSAccuracy.setText(String.format(Locale.getDefault(), "%.1f m", accuracy));
+        }
+        if (textCoordinates != null) {
+            textCoordinates.setText(String.format(Locale.getDefault(), "%.6f, %.6f",
+                    location.getLatitude(), location.getLongitude()));
+        }
+        if (location.getHeadingDegrees() != null && textHeading != null) {
+            textHeading.setText(String.format(Locale.getDefault(), "Heading: %.1f°", location.getHeadingDegrees()));
+        }
+
+        if (isSimulationMode) {
+            updateSimulationMarker(gpsPoint);
+            if (simulationLocationProvider != null && location.getHeadingDegrees() != null && imageDirectionArrow != null) {
+                imageDirectionArrow.setRotation(location.getHeadingDegrees().floatValue());
+            }
+            applyGuidanceResult(navigationEngine.evaluate(
+                    getActiveTravelRoute(),
+                    location,
+                    activeDecisionPoints,
+                    navigationState
+            ), location);
+            return;
+        }
 
         if (accuracy < 15) {
             useGPSForTrace = true;
@@ -413,11 +507,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
 
         if (isTracking) {
-            deadReckoningEngine.calibrateWithGPS(location);
+            deadReckoningEngine.calibrateWithGPS(toAndroidLocation(location));
 
             if (isReturnMode) {
-                currentPosition = gpsPoint;
-                updateReturnGuidance(gpsPoint);
+                updateReturnGuidance(gpsPoint, location);
             } else if (useGPSForTrace && accuracy < 15) {
                 if (lastGPSPoint == null) {
                     pathPoints.add(gpsPoint);
@@ -444,6 +537,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void toggleTracking() {
+        if (isSimulationMode) {
+            toggleSimulationPlayback();
+            return;
+        }
         if (isTracking) {
             stopTracking();
         } else {
@@ -473,7 +570,71 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         Toast.makeText(this, "Tracking started", Toast.LENGTH_SHORT).show();
     }
 
+    private void toggleSimulationPlayback() {
+        if (!isSimulationMode || simulationLocationProvider == null) {
+            return;
+        }
+        if (simulationPlaying) {
+            simulationLocationProvider.pause();
+            simulationPlaying = false;
+            if (buttonStartStop != null) {
+                buttonStartStop.setText(R.string.start);
+            }
+            if (textRouteGuide != null) {
+                textRouteGuide.setText("Simulation paused");
+            }
+        } else {
+            simulationLocationProvider.play();
+            simulationPlaying = true;
+            if (buttonStartStop != null) {
+                buttonStartStop.setText(R.string.pause);
+            }
+            if (textRouteGuide != null) {
+                textRouteGuide.setText("Simulation running");
+            }
+        }
+    }
+
+    private void cycleSimulationSpeed() {
+        if (!isSimulationMode || simulationLocationProvider == null) {
+            return;
+        }
+        int speed = simulationLocationProvider.getSpeedMultiplier();
+        int next = speed == 1 ? 5 : speed == 5 ? 20 : 1;
+        simulationLocationProvider.setSpeedMultiplier(next);
+        if (buttonPause != null) {
+            buttonPause.setText(String.format(Locale.US, "%dx", next));
+        }
+        Toast.makeText(this, "Simulation speed " + next + "x", Toast.LENGTH_SHORT).show();
+    }
+
+    private void restartSimulation() {
+        if (!isSimulationMode || simulationLocationProvider == null) {
+            return;
+        }
+        resetNavigationState();
+        simulationLocationProvider.restart();
+        simulationPlaying = true;
+        if (buttonStartStop != null) {
+            buttonStartStop.setText(R.string.pause);
+        }
+        if (textRouteGuide != null) {
+            textRouteGuide.setText("Simulation restarted");
+        }
+    }
+
+    private void jumpToNextJunction() {
+        if (!isSimulationMode || simulationLocationProvider == null) {
+            return;
+        }
+        simulationLocationProvider.jumpToNextJunction();
+    }
+
     private void stopTracking() {
+        if (isSimulationMode) {
+            stopSimulation();
+            return;
+        }
         if (isReturnMode) {
             stopReturnNavigation();
             return;
@@ -491,6 +652,136 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         Toast.makeText(this, "Tracking stopped", Toast.LENGTH_SHORT).show();
     }
 
+    private void stopSimulation() {
+        simulationPlaying = false;
+        if (simulationLocationProvider != null) {
+            simulationLocationProvider.pause();
+        }
+        stopLocationUpdates();
+        if (buttonStartStop != null) {
+            buttonStartStop.setText(R.string.start);
+        }
+        if (buttonPause != null) {
+            buttonPause.setText("1x");
+        }
+    }
+
+    private void loadSimulationRoute() {
+        if (simulationRouteId != null && !simulationRouteId.isEmpty() && loadSavedSimulationRoute()) {
+            return;
+        }
+
+        SimulationRouteLoader.SimulationRoute route = SimulationRouteLoader.load(this, simulationRouteAssetName);
+        if (route == null || route.toGeoPoints().size() < 2) {
+            Toast.makeText(this, "Simulation route missing", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+
+        pathPoints.clear();
+        pathPoints.addAll(route.toGeoPoints());
+        currentPosition = pathPoints.get(0);
+        startPosition = pathPoints.get(0);
+        updatePathOnMap();
+        fitRouteOnMap(pathPoints);
+
+        if (textCalibrationStatus != null) {
+            textCalibrationStatus.setText(String.format(Locale.getDefault(), "Simulation: %s", route.getName() != null ? route.getName() : simulationRouteAssetName));
+        }
+        if (textRouteGuide != null) {
+            textRouteGuide.setText("Simulation loading...");
+        }
+        if (buttonStartStop != null) {
+            buttonStartStop.setText(R.string.pause);
+        }
+        if (buttonPause != null) {
+            buttonPause.setVisibility(View.VISIBLE);
+            buttonPause.setText("1x");
+        }
+        if (buttonReturn != null) {
+            buttonReturn.setText("Next Junction");
+        }
+        if (buttonReset != null) {
+            buttonReset.setText("Restart");
+        }
+
+        simulationLocationProvider.setRoute(pathPoints);
+        simulationLocationProvider.setSpeedMultiplier(1);
+        simulationLocationProvider.play();
+        resetNavigationState();
+        simulationPlaying = true;
+        startLocationUpdates();
+        fetchOsmForRoute(route.getName() != null ? route.getName() : simulationRouteAssetName, pathPoints, null);
+    }
+
+    private boolean loadSavedSimulationRoute() {
+        DeveloperRouteStorage routeStorage = new DeveloperRouteStorage(this);
+        nisargpatel.deadreckoning.model.DeveloperRoute route = routeStorage.getRoute(simulationRouteId);
+        if (route == null) {
+            Toast.makeText(this, "Saved simulation route missing", Toast.LENGTH_LONG).show();
+            finish();
+            return true;
+        }
+
+        List<GeoPoint> savedPoints = route.getSimulationPoints() != null && !route.getSimulationPoints().isEmpty()
+                ? route.getSimulationPoints()
+                : route.getOriginalPoints();
+        if (savedPoints == null || savedPoints.size() < 2) {
+            Toast.makeText(this, "Saved route has no points", Toast.LENGTH_LONG).show();
+            finish();
+            return true;
+        }
+
+        pathPoints.clear();
+        pathPoints.addAll(savedPoints);
+        currentPosition = pathPoints.get(0);
+        startPosition = pathPoints.get(0);
+        updatePathOnMap();
+        fitRouteOnMap(pathPoints);
+
+        if (textCalibrationStatus != null) {
+            textCalibrationStatus.setText(String.format(Locale.getDefault(), "Simulation: %s",
+                    route.getName() != null ? route.getName() : "Saved route"));
+        }
+        if (textRouteGuide != null) {
+            textRouteGuide.setText("Simulation loading...");
+        }
+        if (buttonStartStop != null) {
+            buttonStartStop.setText(R.string.pause);
+        }
+        if (buttonPause != null) {
+            buttonPause.setVisibility(View.VISIBLE);
+            buttonPause.setText("1x");
+        }
+        if (buttonReturn != null) {
+            buttonReturn.setText("Next Junction");
+        }
+        if (buttonReset != null) {
+            buttonReset.setText("Restart");
+        }
+
+        activeDecisionPoints = route.getDecisionPoints() != null ? new ArrayList<>(route.getDecisionPoints()) : new ArrayList<>();
+        if (activeDecisionPoints.isEmpty() && route.getOsmRawJson() != null && !route.getOsmRawJson().isEmpty()) {
+            activeDecisionPoints = new ArrayList<>(OsmJunctionDetector.detectDecisionPoints(pathPoints, route.getOsmRawJson()));
+        }
+        if (simulationLocationProvider != null) {
+            simulationLocationProvider.setRoute(pathPoints);
+            simulationLocationProvider.setDecisionPoints(activeDecisionPoints);
+            simulationLocationProvider.setSpeedMultiplier(1);
+            simulationLocationProvider.play();
+        }
+        resetNavigationState();
+        simulationPlaying = true;
+        startLocationUpdates();
+
+        if (activeDecisionPoints.isEmpty() && (route.getOsmRawJson() == null || route.getOsmRawJson().isEmpty())) {
+            fetchOsmForRoute(route.getId(), pathPoints, null);
+        } else if (textCalibrationStatus != null) {
+            textCalibrationStatus.setText(activeDecisionPoints.isEmpty() ? "Simulation: no junction cache" : "Simulation: junction cache ready");
+        }
+        return true;
+    }
+
     private void stopReturnNavigation() {
         isReturnMode = false;
         isTracking = false;
@@ -499,6 +790,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         activeReturnRoute.clear();
         resetGuidancePhrases();
         deadReckoningEngine.stop();
+        stopLocationUpdates();
 
         if (buttonStartStop != null) {
             if (isViewMode) {
@@ -538,6 +830,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (textRouteGuide != null) {
             textRouteGuide.setText("Route guide: route saved — tap Navigate Back to retrace the trail");
         }
+        fetchOsmForRoute(trip.getId(), trip.getRoutePoints(), trip);
     }
 
     private Trip buildSavedTrip() {
@@ -582,6 +875,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
         viewingTrip = routeTrip;
         activeReturnRoute = new ArrayList<>(route);
+        activeDecisionPoints = new ArrayList<>();
         resetGuidancePhrases();
         isReturnMode = true;
         isTracking = true;
@@ -590,6 +884,9 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         initialReturnRouteIndex = -1;
         hasAnnouncedArrival = false;
         deadReckoningEngine.start();
+        if (simulationLocationProvider != null) {
+            simulationLocationProvider.pause();
+        }
 
         if (buttonStartStop != null) {
             buttonStartStop.setVisibility(View.VISIBLE);
@@ -609,6 +906,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         updatePathOnMap();
         fitRouteOnMap(activeReturnRoute);
         enableLocationOverlayIfNeeded();
+        loadDecisionPointsForRoute(routeTrip, getActiveTravelRoute(), routeTrip != null ? routeTrip.getId() : "return-route");
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED) {
             startLocationUpdates();
@@ -620,80 +918,305 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         speakGuidanceOnce(getString(R.string.nav_speech_started));
     }
 
-    private void updateReturnGuidance(GeoPoint position) {
+    private void updateReturnGuidance(GeoPoint position, NavigationLocation location) {
         if (!isReturnMode || position == null || activeReturnRoute.size() < 2) {
             return;
         }
 
+        NavigationLocation effectiveLocation = location != null ? location : new NavigationLocation(
+                position.getLatitude(),
+                position.getLongitude(),
+                5f,
+                null,
+                System.currentTimeMillis(),
+                false
+        );
+        GuidanceResult result = navigationEngine.evaluate(
+                getActiveTravelRoute(),
+                effectiveLocation,
+                activeDecisionPoints,
+                navigationState
+        );
+        applyGuidanceResult(result, effectiveLocation);
+
         RouteSnapResult snap = snapToRoute(position, activeReturnRoute);
-        if (snap == null) {
-            return;
-        }
-
-        int snappedIndex = Math.max(0, Math.min(snap.segmentIndex, activeReturnRoute.size() - 1));
-        boolean firstGpsFix = initialReturnRouteIndex < 0;
-        if (firstGpsFix) {
-            initialReturnRouteIndex = snappedIndex;
-            returnRouteIndex = snappedIndex;
-        } else if (snappedIndex < returnRouteIndex) {
-            returnRouteIndex = snappedIndex;
-        }
-
-        GeoPoint routeStart = activeReturnRoute.get(0);
-        if (firstGpsFix && initialReturnRouteIndex <= 0
-                && position.distanceToAsDouble(routeStart) < 20.0) {
-            announceReturnArrival(getString(R.string.nav_speech_already_at_start));
-            return;
-        }
-        if (returnRouteIndex <= 0 && initialReturnRouteIndex > 0) {
-            announceReturnArrival(getString(R.string.nav_speech_arrived));
-            return;
-        }
-
-        if (firstGpsFix && initialReturnRouteIndex > 0 && !hasSpokenInitialFacing) {
-            hasSpokenInitialFacing = true;
-            speakGuidanceOnce(getString(R.string.nav_speech_face_direction));
-        }
-
-        int nextIndex = returnRouteIndex - 1;
-        GeoPoint target = activeReturnRoute.get(nextIndex);
-        double targetBearing = bearingBetween(position, target);
-        double currentBearing = deadReckoningEngine.getHeading();
-        double turnDelta = normalizeBearingDelta(targetBearing - currentBearing);
-        double remainingMeters = remainingDistanceToStart(returnRouteIndex);
-        int etaMinutes = (int) Math.max(1, Math.round(remainingMeters / 80.0));
-
-        boolean offRoute = snap.distanceMeters > 20;
-        Direction direction = ReturnGuidancePhrases.directionFor(turnDelta, offRoute);
-        Direction previousDirection = lastGuidanceDirection;
-        String turnText = phraseForDirection(direction);
-        if (hasSpokenInitialFacing && direction != previousDirection) {
-            speakGuidanceOnce(turnText);
-        }
-
-        String guide = String.format(Locale.getDefault(),
-                "%s  ·  %.0f m to start (~%d min)",
-                turnText, remainingMeters, etaMinutes);
-        textRouteGuide.setText(guide);
-        textCalibrationStatus.setText(String.format(Locale.getDefault(),
-                offRoute ? "%.0f m off trail" : "On route · %.0f m snap",
-                snap.distanceMeters));
-
-        if (cardDirection != null) {
-            cardDirection.setVisibility(View.VISIBLE);
-        }
-        if (imageDirectionArrow != null) {
-            imageDirectionArrow.setRotation((float) turnDelta);
+        if (snap != null) {
+            int snappedIndex = Math.max(0, Math.min(snap.segmentIndex, activeReturnRoute.size() - 1));
+            boolean firstGpsFix = initialReturnRouteIndex < 0;
+            if (firstGpsFix) {
+                initialReturnRouteIndex = snappedIndex;
+                returnRouteIndex = snappedIndex;
+            } else if (snappedIndex < returnRouteIndex) {
+                returnRouteIndex = snappedIndex;
+            }
         }
     }
 
+    private void loadDecisionPointsForRoute(Trip trip, List<GeoPoint> route, String cacheKey) {
+        if (route == null || route.size() < 2) {
+            return;
+        }
+
+        if (trip != null && trip.getOsmRawJson() != null && !trip.getOsmRawJson().isEmpty()) {
+            activeDecisionPoints = new ArrayList<>(OsmJunctionDetector.detectDecisionPoints(route, trip.getOsmRawJson()));
+            if (simulationLocationProvider != null) {
+                simulationLocationProvider.setDecisionPoints(activeDecisionPoints);
+            }
+            renderDecisionPointsOnMap();
+            return;
+        }
+
+        if (trip != null && trip.getOsmCacheVersion() == OsmCacheManager.CACHE_VERSION
+                && trip.getDecisionPoints() != null) {
+            activeDecisionPoints = isReturnMode
+                    ? reverseDecisionPoints(trip.getDecisionPoints(), route)
+                    : new ArrayList<>(trip.getDecisionPoints());
+            if (simulationLocationProvider != null) {
+                simulationLocationProvider.setDecisionPoints(activeDecisionPoints);
+            }
+            renderDecisionPointsOnMap();
+            return;
+        }
+
+        fetchOsmForRoute(cacheKey, route, trip);
+    }
+
+    private void fetchOsmForRoute(String cacheKey, List<GeoPoint> route, Trip trip) {
+        if (osmCacheManager == null || route == null || route.size() < 2) {
+            return;
+        }
+
+        osmCacheManager.refreshAsync(cacheKey, route, trip, status -> {
+            if (textCalibrationStatus != null && status != null) {
+                runOnUiThread(() -> textCalibrationStatus.setText(status));
+            }
+        }, snapshot -> {
+            if (snapshot == null) {
+                return;
+            }
+            runOnUiThread(() -> {
+                activeDecisionPoints = snapshot.decisionPoints != null ? new ArrayList<>(snapshot.decisionPoints) : new ArrayList<>();
+                if (simulationLocationProvider != null) {
+                    simulationLocationProvider.setDecisionPoints(activeDecisionPoints);
+                }
+                if (trip != null) {
+                    trip.setOsmCacheVersion(snapshot.cacheVersion);
+                    trip.setOsmRawJson(snapshot.rawJson);
+                    trip.setDecisionPoints(activeDecisionPoints);
+                    tripStorage.saveTrip(trip);
+                }
+                renderDecisionPointsOnMap();
+                if (textCalibrationStatus != null && isSimulationMode) {
+                    textCalibrationStatus.setText(activeDecisionPoints.isEmpty() ? "Simulation: no junction cache" : "Simulation: junction cache ready");
+                }
+            });
+        });
+    }
+
+    private void applyGuidanceResult(GuidanceResult result, NavigationLocation location) {
+        if (result == null) {
+            return;
+        }
+
+        navigationState.setRouteIndex(result.getRouteIndex());
+        navigationState.setLastInstruction(result.getInstruction());
+        navigationState.setNextDecisionPointIndex(result.getNextDecisionPoint() != null ? result.getNextDecisionPoint().getRouteSegmentIndex() : -1);
+        navigationState.setLastDecisionPointId(result.getNextDecisionPoint() != null ? result.getNextDecisionPoint().getId() : null);
+        navigationState.setArrived(result.getRouteStatus() == RouteStatus.ARRIVED);
+
+        if (result.getRouteStatus() == RouteStatus.ARRIVED) {
+            if (isSimulationMode) {
+                simulationPlaying = false;
+                if (simulationLocationProvider != null) {
+                    simulationLocationProvider.pause();
+                }
+            } else {
+                announceReturnArrival(getString(R.string.nav_speech_arrived));
+            }
+        }
+
+        if (location != null && location.getHeadingDegrees() != null && imageDirectionArrow != null
+                && result.getTurnDeltaDegrees() == null) {
+            imageDirectionArrow.setRotation(location.getHeadingDegrees().floatValue());
+        } else if (imageDirectionArrow != null && result.getTurnDeltaDegrees() != null) {
+            imageDirectionArrow.setRotation(result.getTurnDeltaDegrees().floatValue());
+        }
+
+        if (textRouteGuide != null) {
+            String guide = result.getInstruction();
+            if (guide == null) {
+                guide = result.getRouteStatus() == RouteStatus.ON_ROUTE ? "On route" : result.getRouteStatus().name();
+            }
+            if (result.getDistanceToNextDecisionPointMeters() != null) {
+                guide = String.format(Locale.getDefault(), "%s  ·  %.0f m", guide, result.getDistanceToNextDecisionPointMeters());
+            }
+            textRouteGuide.setText(guide);
+        }
+        if (textCalibrationStatus != null) {
+            if (isSimulationMode && result.getDebugSummary() != null) {
+                textCalibrationStatus.setText(result.getDebugSummary());
+            } else if (result.getRouteStatus() == RouteStatus.OFF_ROUTE) {
+                textCalibrationStatus.setText(String.format(Locale.getDefault(), "%.0f m off route", result.getDistanceToRouteMeters()));
+            } else if (result.getRouteStatus() == RouteStatus.ARRIVED) {
+                textCalibrationStatus.setText(R.string.return_complete);
+            } else if (result.getNextDecisionPoint() != null && result.getDistanceToNextDecisionPointMeters() != null) {
+                textCalibrationStatus.setText(String.format(Locale.getDefault(), "Junction in %.0f m", result.getDistanceToNextDecisionPointMeters()));
+            }
+        }
+
+        if (result.shouldSpeak() && result.getInstruction() != null && result.getRouteStatus() != RouteStatus.ARRIVED) {
+            speakGuidanceOnce(result.getInstruction());
+        }
+
+        renderNextJunctionHighlight(result.getNextDecisionPoint());
+    }
+
+    private void renderNextJunctionHighlight(DecisionPoint decisionPoint) {
+        if (decisionPoint == null || mapView == null) {
+            return;
+        }
+        renderDecisionPointsOnMap();
+        Marker marker = new Marker(mapView);
+        marker.setPosition(new GeoPoint(decisionPoint.getLatitude(), decisionPoint.getLongitude()));
+        marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM);
+        marker.setTitle(decisionPoint.getJunctionType().name());
+        marker.setSnippet(decisionPoint.isUncertain() ? "uncertain" : "decision point");
+        mapView.getOverlays().add(marker);
+        decisionOverlays.add(marker);
+        mapView.invalidate();
+    }
+
+    private void renderDecisionPointsOnMap() {
+        if (mapView == null) {
+            return;
+        }
+        mapView.getOverlays().removeAll(decisionOverlays);
+        decisionOverlays.clear();
+
+        for (DecisionPoint decisionPoint : activeDecisionPoints) {
+            Marker marker = new Marker(mapView);
+            marker.setPosition(new GeoPoint(decisionPoint.getLatitude(), decisionPoint.getLongitude()));
+            marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM);
+            marker.setTitle(decisionPoint.getJunctionType().name());
+            marker.setSnippet(decisionPoint.isUncertain() ? "uncertain" : "saved route junction");
+            mapView.getOverlays().add(marker);
+            decisionOverlays.add(marker);
+
+            for (Branch branch : decisionPoint.getBranches()) {
+                GeoPoint start = new GeoPoint(decisionPoint.getLatitude(), decisionPoint.getLongitude());
+                GeoPoint end = projectFromBearing(start, branch.getBearing(), 14.0);
+                Polyline branchLine = new Polyline();
+                branchLine.setPoints(List.of(start, end));
+                branchLine.getOutlinePaint().setColor(branch.isSavedRouteBranch() ? Color.GREEN : Color.MAGENTA);
+                branchLine.getOutlinePaint().setStrokeWidth(6.0f);
+                mapView.getOverlays().add(branchLine);
+                decisionOverlays.add(branchLine);
+            }
+        }
+        mapView.invalidate();
+    }
+
+    private void updateSimulationMarker(GeoPoint point) {
+        if (mapView == null || point == null) {
+            return;
+        }
+        if (simulationMarker == null) {
+            simulationMarker = new Marker(mapView);
+            simulationMarker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER);
+            simulationMarker.setTitle("Simulated GPS");
+            mapView.getOverlays().add(simulationMarker);
+        }
+        simulationMarker.setPosition(point);
+        mapView.invalidate();
+    }
+
+    private List<GeoPoint> getActiveTravelRoute() {
+        if (isReturnMode && activeReturnRoute.size() > 1) {
+            List<GeoPoint> reversed = new ArrayList<>(activeReturnRoute);
+            Collections.reverse(reversed);
+            return reversed;
+        }
+        return new ArrayList<>(pathPoints);
+    }
+
+    private List<DecisionPoint> reverseDecisionPoints(List<DecisionPoint> source, List<GeoPoint> travelRoute) {
+        if (source == null || source.isEmpty()) {
+            return new ArrayList<>();
+        }
+
+        List<DecisionPoint> reversed = new ArrayList<>();
+        double totalDistance = 0;
+        if (travelRoute != null) {
+            for (int i = 1; i < travelRoute.size(); i++) {
+                totalDistance += travelRoute.get(i - 1).distanceToAsDouble(travelRoute.get(i));
+            }
+        }
+
+        int reversedIndex = Math.max(0, (travelRoute != null ? travelRoute.size() - 2 : source.size() - 1));
+        for (DecisionPoint original : source) {
+            if (original == null) {
+                continue;
+            }
+            DecisionPoint copy = new DecisionPoint();
+            copy.setId(original.getId());
+            copy.setOsmNodeId(original.getOsmNodeId());
+            copy.setLatitude(original.getLatitude());
+            copy.setLongitude(original.getLongitude());
+            copy.setRouteFraction(original.getRouteFraction());
+            copy.setRouteSegmentIndex(reversedIndex);
+            copy.setDistanceAlongRouteMeters(Math.max(0, totalDistance - original.getDistanceAlongRouteMeters()));
+            copy.setDistanceToRouteMeters(original.getDistanceToRouteMeters());
+            copy.setPassId(original.getPassId());
+            copy.setJunctionType(original.getJunctionType());
+            copy.setUncertain(original.isUncertain());
+            copy.setBranches(original.getBranches() != null ? new ArrayList<>(original.getBranches()) : new ArrayList<>());
+            reversed.add(copy);
+            reversedIndex = Math.max(0, reversedIndex - 1);
+        }
+
+        reversed.sort((a, b) -> Double.compare(a.getDistanceAlongRouteMeters(), b.getDistanceAlongRouteMeters()));
+        return reversed;
+    }
+
+    private Location toAndroidLocation(NavigationLocation location) {
+        Location androidLocation = new Location(location.isSimulated() ? "simulation" : "gps");
+        androidLocation.setLatitude(location.getLatitude());
+        androidLocation.setLongitude(location.getLongitude());
+        androidLocation.setAccuracy(location.getAccuracyMeters());
+        androidLocation.setTime(location.getTimestampMillis());
+        if (location.getHeadingDegrees() != null) {
+            androidLocation.setBearing(location.getHeadingDegrees().floatValue());
+        }
+        return androidLocation;
+    }
+
+    private GeoPoint projectFromBearing(GeoPoint start, double bearingDegrees, double meters) {
+        double earthRadius = 6371000.0;
+        double angularDistance = meters / earthRadius;
+        double bearingRad = Math.toRadians(bearingDegrees);
+        double lat1 = Math.toRadians(start.getLatitude());
+        double lon1 = Math.toRadians(start.getLongitude());
+
+        double lat2 = Math.asin(Math.sin(lat1) * Math.cos(angularDistance)
+                + Math.cos(lat1) * Math.sin(angularDistance) * Math.cos(bearingRad));
+        double lon2 = lon1 + Math.atan2(
+                Math.sin(bearingRad) * Math.sin(angularDistance) * Math.cos(lat1),
+                Math.cos(angularDistance) - Math.sin(lat1) * Math.sin(lat2));
+        return new GeoPoint(Math.toDegrees(lat2), Math.toDegrees(lon2));
+    }
+
     private void resetGuidancePhrases() {
+        navigationState = new NavigationState();
         lastGuidanceDirection = null;
         lastGuidancePhrase = null;
         lastSpokenGuidance = null;
         initialReturnRouteIndex = -1;
         hasAnnouncedArrival = false;
         hasSpokenInitialFacing = false;
+    }
+
+    private void resetNavigationState() {
+        navigationState = new NavigationState();
     }
 
     private void announceReturnArrival(String message) {
@@ -818,10 +1341,15 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void resetTracking() {
+        if (isSimulationMode) {
+            restartSimulation();
+            return;
+        }
         deadReckoningEngine.reset();
         pathPoints.clear();
         activeReturnRoute.clear();
         isReturnMode = false;
+        activeDecisionPoints.clear();
         updatePathOnMap();
         if (textRouteGuide != null) {
             textRouteGuide.setText("Route guide: --");
@@ -941,13 +1469,15 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     protected void onResume() {
         super.onResume();
         mapView.onResume();
-        if (!isViewMode || isReturnMode) {
+        if (!isSimulationMode && (!isViewMode || isReturnMode)) {
             registerSensors();
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
                     == PackageManager.PERMISSION_GRANTED) {
                 enableLocationOverlayIfNeeded();
                 startLocationUpdates();
             }
+        } else if (isSimulationMode && simulationPlaying) {
+            startLocationUpdates();
         }
         if (isViewMode && !pathPoints.isEmpty()) {
             mapView.post(() -> {
@@ -972,7 +1502,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 enableLocationOverlayIfNeeded();
                 startLocationUpdates();
-                if (isReturnMode) {
+                if (isReturnMode && !isSimulationMode) {
                     registerSensors();
                 }
             } else if (isReturnMode || autoReturnMode) {
