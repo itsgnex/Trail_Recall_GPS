@@ -164,7 +164,7 @@ public class NavigationEngineTest {
 
         assertTrue(result.getInstruction().contains("right"));
         assertTrue(result.getDebugSummary().contains("Movement history: yes"));
-        assertTrue(result.getDebugSummary().contains("Fallback reason: confident"));
+        assertTrue(result.getDebugSummary().contains("direction threshold reached"));
     }
 
     @Test
@@ -196,6 +196,238 @@ public class NavigationEngineTest {
         assertTrue(result.getDebugSummary().contains("Nearest branch difference:"));
     }
 
+    @Test
+    public void junctionWarningOccursBeforeDirectionInstruction() {
+        NavigationEngine engine = new NavigationEngine();
+        NavigationState state = new NavigationState();
+        state.setSampleCount(1);
+        List<GeoPoint> route = Arrays.asList(
+                new GeoPoint(0.0000, 0.0000),
+                new GeoPoint(0.0010, 0.0000),
+                new GeoPoint(0.0010, 0.0010)
+        );
+        DecisionPoint junction = createDecisionPoint("junction-warning", 111.0,
+                branch("north", 0.0),
+                branch("east", 90.0),
+                branch("west", 270.0));
+        junction.setJunctionType(JunctionType.Y_JUNCTION);
+
+        GuidanceResult warning = engine.evaluate(route,
+                new NavigationLocation(0.00035, 0.0000, 5f, 0.0, System.currentTimeMillis(), true),
+                Arrays.asList(junction),
+                state);
+        GuidanceResult direction = engine.evaluate(route,
+                new NavigationLocation(0.00085, 0.0000, 5f, 0.0, System.currentTimeMillis(), true),
+                Arrays.asList(junction),
+                state);
+
+        assertEquals("warning", warning.getSpeechKind());
+        assertTrue(warning.getSpeechText().contains("Decision point ahead"));
+        assertEquals("direction", direction.getSpeechKind());
+        assertTrue(direction.getSpeechText().contains("right"));
+        assertTrue(direction.getDistanceToNextDecisionPointMeters() > NavigationEngine.JUNCTION_PASSED_MARGIN_METERS);
+    }
+
+    @Test
+    public void passedJunctionNeverSpeaksLateDirection() {
+        NavigationEngine engine = new NavigationEngine();
+        NavigationState state = new NavigationState();
+        state.setSampleCount(1);
+        List<GeoPoint> route = Arrays.asList(
+                new GeoPoint(0.0000, 0.0000),
+                new GeoPoint(0.0010, 0.0000),
+                new GeoPoint(0.0010, 0.0010)
+        );
+        DecisionPoint junction = createDecisionPoint("junction-passed", 111.0,
+                branch("north", 0.0),
+                branch("east", 90.0),
+                branch("west", 270.0));
+        junction.setJunctionType(JunctionType.Y_JUNCTION);
+
+        GuidanceResult result = engine.evaluate(route,
+                new NavigationLocation(0.00105, 0.00003, 5f, 90.0, System.currentTimeMillis(), true),
+                Arrays.asList(junction),
+                state);
+
+        assertTrue(result.getSpeechText() == null || !result.getSpeechText().toLowerCase().contains("right"));
+        assertTrue(result.isJunctionPassed() || result.getNextDecisionPoint() == null);
+    }
+
+    @Test
+    public void eachJunctionMessageIsSpokenOnceUntilRestart() {
+        NavigationEngine engine = new NavigationEngine();
+        NavigationState state = new NavigationState();
+        state.setSampleCount(1);
+        List<GeoPoint> route = Arrays.asList(
+                new GeoPoint(0.0000, 0.0000),
+                new GeoPoint(0.0010, 0.0000),
+                new GeoPoint(0.0010, 0.0010)
+        );
+        DecisionPoint junction = createDecisionPoint("junction-once", 111.0,
+                branch("north", 0.0),
+                branch("east", 90.0),
+                branch("west", 270.0));
+        junction.setJunctionType(JunctionType.Y_JUNCTION);
+
+        GuidanceResult first = engine.evaluate(route,
+                new NavigationLocation(0.00085, 0.0000, 5f, 0.0, System.currentTimeMillis(), true),
+                Arrays.asList(junction),
+                state);
+        GuidanceResult duplicate = engine.evaluate(route,
+                new NavigationLocation(0.00086, 0.0000, 5f, 0.0, System.currentTimeMillis(), true),
+                Arrays.asList(junction),
+                state);
+        GuidanceResult afterRestart = engine.evaluate(route,
+                new NavigationLocation(0.00085, 0.0000, 5f, 0.0, System.currentTimeMillis(), true),
+                Arrays.asList(junction),
+                new NavigationState());
+
+        assertEquals("direction", first.getSpeechKind());
+        assertEquals(null, duplicate.getSpeechText());
+        assertTrue(afterRestart.getSpeechText() != null);
+    }
+
+    @Test
+    public void samePhysicalJunctionWithDifferentPassIdsSpeaksSeparately() {
+        NavigationEngine engine = new NavigationEngine();
+        NavigationState state = new NavigationState();
+        state.setSampleCount(1);
+        List<GeoPoint> route = Arrays.asList(
+                new GeoPoint(0.0000, 0.0000),
+                new GeoPoint(0.0010, 0.0000),
+                new GeoPoint(0.0020, 0.0000),
+                new GeoPoint(0.0030, 0.0000)
+        );
+        DecisionPoint firstPass = createDecisionPoint("same-osm", 111.0,
+                branch("north", 0.0),
+                branch("east", 90.0),
+                branch("west", 270.0));
+        firstPass.setPassId("same-osm:111");
+        firstPass.setJunctionType(JunctionType.Y_JUNCTION);
+        DecisionPoint secondPass = createDecisionPoint("same-osm", 300.0,
+                branch("north", 0.0),
+                branch("east", 90.0),
+                branch("west", 270.0));
+        secondPass.setPassId("same-osm:300");
+        secondPass.setJunctionType(JunctionType.Y_JUNCTION);
+
+        GuidanceResult first = engine.evaluate(route,
+                new NavigationLocation(0.00085, 0.0000, 5f, 0.0, System.currentTimeMillis(), true),
+                Arrays.asList(firstPass, secondPass),
+                state);
+        GuidanceResult second = engine.evaluate(route,
+                new NavigationLocation(0.00255, 0.0000, 5f, 0.0, System.currentTimeMillis(), true),
+                Arrays.asList(firstPass, secondPass),
+                state);
+
+        assertEquals("direction", first.getSpeechKind());
+        assertEquals("direction", second.getSpeechKind());
+    }
+
+    @Test
+    public void outboundDoesNotArriveAtStart() {
+        NavigationEngine engine = new NavigationEngine();
+        List<GeoPoint> route = Arrays.asList(
+                new GeoPoint(0.0000, 0.0000),
+                new GeoPoint(0.0000, 0.0010)
+        );
+
+        GuidanceResult result = engine.evaluate(route,
+                navLocation(route.get(0)),
+                null,
+                new NavigationState());
+
+        assertEquals(RouteStatus.ON_ROUTE, result.getRouteStatus());
+    }
+
+    @Test
+    public void outboundArrivesAtDestination() {
+        NavigationEngine engine = new NavigationEngine();
+        List<GeoPoint> route = Arrays.asList(
+                new GeoPoint(0.0000, 0.0000),
+                new GeoPoint(0.0000, 0.0010)
+        );
+
+        GuidanceResult result = engine.evaluate(route,
+                navLocation(route.get(route.size() - 1)),
+                null,
+                new NavigationState());
+
+        assertEquals(RouteStatus.ARRIVED, result.getRouteStatus());
+    }
+
+    @Test
+    public void returnDoesNotArriveAtDestination() {
+        NavigationEngine engine = new NavigationEngine();
+        GeoPoint start = new GeoPoint(0.0000, 0.0000);
+        GeoPoint destination = new GeoPoint(0.0000, 0.0010);
+        List<GeoPoint> returnRoute = Arrays.asList(destination, start);
+
+        GuidanceResult result = engine.evaluate(returnRoute,
+                navLocation(destination),
+                null,
+                new NavigationState());
+
+        assertEquals(RouteStatus.ON_ROUTE, result.getRouteStatus());
+    }
+
+    @Test
+    public void returnArrivesAtStart() {
+        NavigationEngine engine = new NavigationEngine();
+        GeoPoint start = new GeoPoint(0.0000, 0.0000);
+        GeoPoint destination = new GeoPoint(0.0000, 0.0010);
+        List<GeoPoint> returnRoute = Arrays.asList(destination, start);
+
+        GuidanceResult result = engine.evaluate(returnRoute,
+                navLocation(start),
+                null,
+                new NavigationState());
+
+        assertEquals(RouteStatus.ARRIVED, result.getRouteStatus());
+    }
+
+    @Test
+    public void nearbyStartAndDestinationStillUseRemainingDistance() {
+        NavigationEngine engine = new NavigationEngine();
+        List<GeoPoint> route = Arrays.asList(
+                new GeoPoint(0.0000, 0.0000),
+                new GeoPoint(0.0000, 0.00012)
+        );
+
+        GuidanceResult atStart = engine.evaluate(route,
+                navLocation(route.get(0)),
+                null,
+                new NavigationState());
+        GuidanceResult atDestination = engine.evaluate(route,
+                navLocation(route.get(route.size() - 1)),
+                null,
+                new NavigationState());
+
+        assertEquals(RouteStatus.ON_ROUTE, atStart.getRouteStatus());
+        assertEquals(RouteStatus.ARRIVED, atDestination.getRouteStatus());
+    }
+
+    @Test
+    public void simulationRestartPreservesOutboundDirection() {
+        NavigationEngine engine = new NavigationEngine();
+        List<GeoPoint> outboundRoute = Arrays.asList(
+                new GeoPoint(0.0000, 0.0000),
+                new GeoPoint(0.0000, 0.0010)
+        );
+
+        GuidanceResult restartedAtStart = engine.evaluate(outboundRoute,
+                navLocation(outboundRoute.get(0)),
+                null,
+                new NavigationState());
+        GuidanceResult restartedAtDestination = engine.evaluate(outboundRoute,
+                navLocation(outboundRoute.get(outboundRoute.size() - 1)),
+                null,
+                new NavigationState());
+
+        assertEquals(RouteStatus.ON_ROUTE, restartedAtStart.getRouteStatus());
+        assertEquals(RouteStatus.ARRIVED, restartedAtDestination.getRouteStatus());
+    }
+
     private static DecisionPoint createDecisionPoint(String id, double distance, Branch... branches) {
         DecisionPoint point = new DecisionPoint();
         point.setId(id);
@@ -209,5 +441,9 @@ public class NavigationEngineTest {
     private static Branch branch(String nodeId, double bearing) {
         Branch branch = new Branch(nodeId, bearing, null);
         return branch;
+    }
+
+    private static NavigationLocation navLocation(GeoPoint point) {
+        return new NavigationLocation(point.getLatitude(), point.getLongitude(), 5f, null, System.currentTimeMillis(), true);
     }
 }

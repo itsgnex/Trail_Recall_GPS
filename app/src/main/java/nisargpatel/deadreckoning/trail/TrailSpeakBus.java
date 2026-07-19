@@ -14,12 +14,27 @@ public final class TrailSpeakBus {
 
     public static void init(Context context) {
         appContext = context.getApplicationContext();
+        GlassesAudioPlayer.prepareLocal(appContext);
     }
 
     public static void speak(String text) {
         if (appContext == null || text == null || text.isEmpty()) {
             return;
         }
-        GlassesAudioPlayer.speak(appContext, text);
+        GlassesAudioPlayer.speakLatest(appContext, text, null);
+    }
+
+    public static long speakLatest(String text, GlassesAudioPlayer.SpeechStartListener listener) {
+        if (appContext == null || text == null || text.isEmpty()) {
+            return -1L;
+        }
+        return GlassesAudioPlayer.speakLatest(appContext, text, listener);
+    }
+
+    public static long speakUrgentlyLatest(String text, GlassesAudioPlayer.SpeechStartListener listener) {
+        if (appContext == null || text == null || text.isEmpty()) {
+            return -1L;
+        }
+        return GlassesAudioPlayer.speakLocalLatest(appContext, text, listener);
     }
 }

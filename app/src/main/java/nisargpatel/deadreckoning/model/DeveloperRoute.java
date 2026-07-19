@@ -20,6 +20,8 @@ public class DeveloperRoute {
     private Source source = Source.DRAWN;
     private List<GeoPoint> originalPoints = new ArrayList<>();
     private List<GeoPoint> simulationPoints = new ArrayList<>();
+    private GeoPoint startPoint;
+    private GeoPoint destinationPoint;
     private RouteBoundingBox boundingBox;
     private String osmCacheStatus = "Not processed";
     private List<DecisionPoint> decisionPoints = new ArrayList<>();
@@ -73,6 +75,7 @@ public class DeveloperRoute {
 
     public void setOriginalPoints(List<GeoPoint> originalPoints) {
         this.originalPoints = originalPoints != null ? originalPoints : new ArrayList<>();
+        syncEndpointsFromOriginalPoints();
         touch();
     }
 
@@ -83,6 +86,44 @@ public class DeveloperRoute {
     public void setSimulationPoints(List<GeoPoint> simulationPoints) {
         this.simulationPoints = simulationPoints != null ? simulationPoints : new ArrayList<>();
         touch();
+    }
+
+    public GeoPoint getStartPoint() {
+        if (startPoint != null) {
+            return startPoint;
+        }
+        return originalPoints != null && !originalPoints.isEmpty() ? originalPoints.get(0) : null;
+    }
+
+    public void setStartPoint(GeoPoint startPoint) {
+        this.startPoint = startPoint;
+        touch();
+    }
+
+    public GeoPoint getDestinationPoint() {
+        if (destinationPoint != null) {
+            return destinationPoint;
+        }
+        return originalPoints != null && !originalPoints.isEmpty() ? originalPoints.get(originalPoints.size() - 1) : null;
+    }
+
+    public void setDestinationPoint(GeoPoint destinationPoint) {
+        this.destinationPoint = destinationPoint;
+        touch();
+    }
+
+    public boolean hasValidEndpoints() {
+        return getStartPoint() != null && getDestinationPoint() != null;
+    }
+
+    public void syncEndpointsFromOriginalPoints() {
+        if (originalPoints == null || originalPoints.isEmpty()) {
+            startPoint = null;
+            destinationPoint = null;
+            return;
+        }
+        startPoint = originalPoints.get(0);
+        destinationPoint = originalPoints.get(originalPoints.size() - 1);
     }
 
     public RouteBoundingBox getBoundingBox() {

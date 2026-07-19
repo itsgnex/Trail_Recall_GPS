@@ -52,6 +52,15 @@
                     android:text="Ready"
                     android:textColor="#455A64" />
 
+                <TextView
+                    android:id="@+id/textRouteInfo"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Start: missing\nDestination: missing\nDistance: 0 m\nOutbound: START → DESTINATION"
+                    android:textColor="#263238"
+                    android:textSize="12sp" />
+
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/buttonDrawRoute"
                     android:layout_width="match_parent"

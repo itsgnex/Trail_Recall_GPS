@@ -18,9 +18,16 @@ import nisargpatel.deadreckoning.util.GeoPathUtils;
 public class NavigationEngine {
 
     private static final String TAG = "JunctionDebug";
+    private static final String VOICE_TAG = "JunctionVoiceDebug";
     public static final double ROUTE_SNAP_THRESHOLD_METERS = 20.0;
-    public static final double JUNCTION_APPROACH_THRESHOLD_METERS = 30.0;
-    public static final double JUNCTION_TURN_THRESHOLD_METERS = 12.0;
+    public static final double JUNCTION_WARNING_THRESHOLD_METERS = 90.0;
+    public static final double JUNCTION_DIRECTION_DEFAULT_THRESHOLD_METERS = 35.0;
+    public static final double JUNCTION_DIRECTION_BASE_METERS = 20.0;
+    public static final double JUNCTION_REACTION_TIME_SECONDS = 5.0;
+    public static final double JUNCTION_DIRECTION_MIN_METERS = 20.0;
+    public static final double JUNCTION_DIRECTION_MAX_METERS = 50.0;
+    public static final double JUNCTION_PASSED_MARGIN_METERS = 3.0;
+    public static final double PRECISE_GUIDANCE_MAX_ACCURACY_METERS = 25.0;
     public static final double ROUTE_END_THRESHOLD_METERS = 8.0;
     public static final double BRANCH_MATCH_TOLERANCE_DEGREES = 35.0;
     private static final double CLEAR_JUNCTION_BRANCH_MATCH_TOLERANCE_DEGREES = 50.0;
@@ -36,6 +43,7 @@ public class NavigationEngine {
 
         GeoPoint point = location.toGeoPoint();
         SnapResult snap = snapToRoute(point, travelRoute);
+        double totalRouteDistance = routeDistanceMeters(travelRoute);
         double previousRouteDistance = state != null ? state.getLastRouteDistanceMeters() : Double.NaN;
         double progressMeters = Double.isNaN(previousRouteDistance)
                 ? snap.routeDistanceMeters
@@ -49,12 +57,15 @@ public class NavigationEngine {
         Double routeBearing = snap.routeBearingDegrees;
         Double nextDecisionDistance = null;
         BranchMatch branchMatch = null;
+        JunctionInstruction junctionInstruction = null;
+        double directionThreshold = directionThresholdMeters(location);
 
         if (snap.distanceMeters > ROUTE_SNAP_THRESHOLD_METERS) {
             routeStatus = RouteStatus.OFF_ROUTE;
             instruction = "You left the saved route.";
             fallbackReason = "off route";
-        } else if (snap.routeIndex >= travelRoute.size() - 1 && snap.distanceMeters <= ROUTE_END_THRESHOLD_METERS) {
+        } else if (totalRouteDistance - progressMeters <= ROUTE_END_THRESHOLD_METERS
+                && snap.distanceMeters <= ROUTE_END_THRESHOLD_METERS) {
             routeStatus = RouteStatus.ARRIVED;
             instruction = "Arrived.";
             fallbackReason = "route complete";
@@ -63,7 +74,8 @@ public class NavigationEngine {
             if (nextDecisionPoint != null) {
                 nextDecisionDistance = Math.max(0, nextDecisionPoint.getDistanceAlongRouteMeters() - progressMeters);
                 branchMatch = matchBranch(nextDecisionPoint, travelRoute, snap.routeBearingDegrees);
-                JunctionInstruction junctionInstruction = chooseJunctionInstruction(nextDecisionPoint, snap, branchMatch, hasMovementHistory);
+                junctionInstruction = chooseJunctionInstruction(nextDecisionPoint, nextDecisionDistance, branchMatch,
+                        hasMovementHistory, state, location, directionThreshold);
                 instruction = junctionInstruction.instruction;
                 fallbackReason = junctionInstruction.reason;
                 turnDelta = branchMatch != null && branchMatch.selectedBranch != null
@@ -73,7 +85,10 @@ public class NavigationEngine {
         }
 
         String lastInstruction = state != null ? state.getLastInstruction() : null;
-        boolean shouldSpeak = instruction != null && !instruction.equals(lastInstruction);
+        boolean shouldSpeak = junctionInstruction != null && junctionInstruction.speechText != null;
+        if (junctionInstruction == null) {
+            shouldSpeak = instruction != null && !instruction.equals(lastInstruction);
+        }
         if (routeStatus != RouteStatus.ON_ROUTE) {
             shouldSpeak = instruction != null && !instruction.equals(lastInstruction);
         }
@@ -82,9 +97,11 @@ public class NavigationEngine {
             state.setRouteIndex(snap.routeIndex);
             state.setLastRouteDistanceMeters(progressMeters);
             state.setSampleCount(state.getSampleCount() + 1);
+            markPassedDecisionPoints(decisionPoints, progressMeters, state);
         }
 
         logDebug(nextDecisionPoint, snap, branchMatch, instruction, routeStatus, hasMovementHistory);
+        logVoiceDebug(nextDecisionPoint, location, progressMeters, nextDecisionDistance, junctionInstruction, directionThreshold);
 
         return new GuidanceResult(
                 instruction,
@@ -96,7 +113,16 @@ public class NavigationEngine {
                 turnDelta,
                 routeBearing,
                 snap.routeIndex,
-                buildDebugSummary(nextDecisionPoint, snap, branchMatch, instruction, routeStatus, hasMovementHistory, fallbackReason)
+                buildDebugSummary(nextDecisionPoint, snap, branchMatch, instruction, routeStatus, hasMovementHistory, fallbackReason),
+                progressMeters,
+                junctionInstruction != null ? junctionInstruction.speechText : shouldSpeak ? instruction : null,
+                junctionInstruction != null ? junctionInstruction.speechKind : shouldSpeak ? "status" : null,
+                junctionInstruction != null && junctionInstruction.warningAlreadySpoken,
+                junctionInstruction != null && junctionInstruction.directionAlreadySpoken,
+                junctionInstruction != null && junctionInstruction.junctionPassed,
+                JUNCTION_WARNING_THRESHOLD_METERS,
+                directionThreshold,
+                junctionInstruction != null ? junctionInstruction.reason : fallbackReason
         );
     }
 
@@ -136,52 +162,119 @@ public class NavigationEngine {
         return new SnapResult(bestIndex, bestPoint, bestDistance, bestRouteDistance, routeBearing, 0.0, bestFraction);
     }
 
-    private JunctionInstruction chooseJunctionInstruction(DecisionPoint point, SnapResult snap, BranchMatch match, boolean hasMovementHistory) {
+    private JunctionInstruction chooseJunctionInstruction(DecisionPoint point, double distance, BranchMatch match,
+                                                         boolean hasMovementHistory, NavigationState state,
+                                                         NavigationLocation location, double directionThresholdMeters) {
         if (point == null) {
-            return new JunctionInstruction(null, "no junction");
+            return new JunctionInstruction(null, null, null, "no junction", false, false, false);
         }
 
-        double distance = Math.max(0, point.getDistanceAlongRouteMeters() - snap.routeDistanceMeters);
-        String junctionPrefix = formatJunctionPrefix(point.getJunctionType());
+        String junctionPrefix = "Decision point";
+        String passId = passId(point);
+        boolean warningAlreadySpoken = state != null && state.hasWarned(passId);
+        boolean directionAlreadySpoken = state != null && state.hasDirected(passId);
+        boolean junctionPassed = state != null && state.hasPassed(passId);
+
+        if (junctionPassed || distance <= JUNCTION_PASSED_MARGIN_METERS) {
+            if (state != null) {
+                state.markPassed(passId);
+            }
+            return new JunctionInstruction(null, null, null, "junction passed", warningAlreadySpoken, directionAlreadySpoken, true);
+        }
+
         if (match == null || match.selectedBranch == null) {
-            return new JunctionInstruction(junctionPrefix + " ahead. Follow the saved route.", "no matching branch");
+            return fallbackInstruction(junctionPrefix, distance, state, passId, warningAlreadySpoken, directionAlreadySpoken, "no matching branch");
         }
 
         if (!hasMovementHistory) {
-            return new JunctionInstruction(junctionPrefix + " ahead. Follow the saved route.", "insufficient movement history");
+            return fallbackInstruction(junctionPrefix, distance, state, passId, warningAlreadySpoken, directionAlreadySpoken, "insufficient movement history");
         }
 
         if (!match.confident) {
-            return new JunctionInstruction(
-                    junctionPrefix + " ahead. Follow the saved route.",
+            return fallbackInstruction(junctionPrefix, distance, state, passId, warningAlreadySpoken, directionAlreadySpoken,
                     String.format(Locale.US, "branch outside tolerance (nearest %.0f° > %.0f°)",
                             match.deltaToOutgoingDegrees, match.toleranceDegrees));
         }
 
-        if (distance > JUNCTION_APPROACH_THRESHOLD_METERS) {
-            return new JunctionInstruction(junctionPrefix + " ahead.", "junction still ahead");
-        }
-
-        Branch.RelativeDirection direction = match.direction;
-        double absTurnDelta = Math.abs(match.turnDeltaDegrees);
-        if (absTurnDelta >= 15.0 && absTurnDelta < 55.0) {
-            if (distance > JUNCTION_TURN_THRESHOLD_METERS) {
-                return new JunctionInstruction(stayInstruction(junctionPrefix, direction), "confident stay instruction");
+        String directionInstruction = directionInstruction(junctionPrefix, match.direction, match.turnDeltaDegrees);
+        if (distance <= directionThresholdMeters) {
+            if (!location.isSimulated() && !Float.isNaN(location.getAccuracyMeters())
+                    && location.getAccuracyMeters() > PRECISE_GUIDANCE_MAX_ACCURACY_METERS) {
+                return fallbackInstruction(junctionPrefix, distance, state, passId, warningAlreadySpoken, directionAlreadySpoken,
+                        "poor GPS accuracy delays precise guidance");
             }
-            return new JunctionInstruction(turnInstruction(junctionPrefix, direction), "confident turn instruction");
+            if (!directionAlreadySpoken) {
+                if (state != null) {
+                    state.markDirected(passId);
+                }
+                return new JunctionInstruction(directionInstruction, directionInstruction, "direction",
+                        "direction threshold reached", warningAlreadySpoken, false, false);
+            }
+            return new JunctionInstruction(directionInstruction, null, null,
+                    "direction already spoken", warningAlreadySpoken, true, false);
         }
 
+        String warning = formatDistanceChoice(distance);
+        if (distance <= JUNCTION_WARNING_THRESHOLD_METERS && !warningAlreadySpoken) {
+            if (state != null) {
+                state.markWarned(passId);
+            }
+            return new JunctionInstruction(warning, warning, "warning",
+                    "warning threshold reached", false, directionAlreadySpoken, false);
+        }
+        return new JunctionInstruction(warning, null, null,
+                distance > JUNCTION_WARNING_THRESHOLD_METERS ? "junction outside warning threshold" : "warning already spoken",
+                warningAlreadySpoken, directionAlreadySpoken, false);
+    }
+
+    private JunctionInstruction fallbackInstruction(String junctionPrefix, double distance, NavigationState state, String passId,
+                                                    boolean warningAlreadySpoken, boolean directionAlreadySpoken, String reason) {
+        String text = junctionPrefix + " ahead. Follow the saved route.";
+        if (distance <= JUNCTION_WARNING_THRESHOLD_METERS && !warningAlreadySpoken) {
+            if (state != null) {
+                state.markWarned(passId);
+            }
+            return new JunctionInstruction(text, text, "warning", reason, false, directionAlreadySpoken, false);
+        }
+        return new JunctionInstruction(text, null, null, reason, warningAlreadySpoken, directionAlreadySpoken, false);
+    }
+
+    private String directionInstruction(String junctionPrefix, Branch.RelativeDirection direction, double turnDeltaDegrees) {
+        double absTurnDelta = Math.abs(turnDeltaDegrees);
         if (absTurnDelta >= 55.0 && absTurnDelta < 125.0) {
-            return new JunctionInstruction(turnInstruction(junctionPrefix, direction), "confident turn instruction");
+            return turnInstruction(junctionPrefix, direction);
         }
 
+        if (absTurnDelta >= 15.0 && absTurnDelta < 55.0) {
+            return stayInstruction(junctionPrefix, direction);
+        }
         if (direction == Branch.RelativeDirection.LEFT || direction == Branch.RelativeDirection.SLIGHT_LEFT) {
-            return new JunctionInstruction(stayInstruction(junctionPrefix, direction), "confident stay instruction");
+            return stayInstruction(junctionPrefix, direction);
         }
         if (direction == Branch.RelativeDirection.RIGHT || direction == Branch.RelativeDirection.SLIGHT_RIGHT) {
-            return new JunctionInstruction(stayInstruction(junctionPrefix, direction), "confident stay instruction");
+            return stayInstruction(junctionPrefix, direction);
         }
-        return new JunctionInstruction(junctionPrefix + " ahead. Follow the saved route.", "unsupported turn angle");
+        return junctionPrefix + " ahead. Continue straight.";
+    }
+
+    private double directionThresholdMeters(NavigationLocation location) {
+        if (location != null && location.getSpeedMetersPerSecond() != null) {
+            double adaptive = JUNCTION_DIRECTION_BASE_METERS
+                    + location.getSpeedMetersPerSecond() * JUNCTION_REACTION_TIME_SECONDS;
+            return Math.max(JUNCTION_DIRECTION_MIN_METERS, Math.min(JUNCTION_DIRECTION_MAX_METERS, adaptive));
+        }
+        return JUNCTION_DIRECTION_DEFAULT_THRESHOLD_METERS;
+    }
+
+    private void markPassedDecisionPoints(List<DecisionPoint> decisionPoints, double routeProgressMeters, NavigationState state) {
+        if (decisionPoints == null || state == null) {
+            return;
+        }
+        for (DecisionPoint point : decisionPoints) {
+            if (point != null && point.getDistanceAlongRouteMeters() < routeProgressMeters - JUNCTION_PASSED_MARGIN_METERS) {
+                state.markPassed(passId(point));
+            }
+        }
     }
 
     private Branch.RelativeDirection directionForDelta(double delta) {
@@ -219,6 +312,17 @@ public class NavigationEngine {
         return cumulative;
     }
 
+    private double routeDistanceMeters(List<GeoPoint> route) {
+        if (route == null || route.size() < 2) {
+            return 0;
+        }
+        double total = 0;
+        for (int i = 1; i < route.size(); i++) {
+            total += route.get(i - 1).distanceToAsDouble(route.get(i));
+        }
+        return total;
+    }
+
     private BranchMatch matchBranch(DecisionPoint point, List<GeoPoint> travelRoute, double incomingBearingDegrees) {
         if (point == null || point.getBranches() == null || point.getBranches().isEmpty()) {
             return null;
@@ -251,25 +355,11 @@ public class NavigationEngine {
         return BRANCH_MATCH_TOLERANCE_DEGREES;
     }
 
-    private String formatJunctionPrefix(JunctionType type) {
-        if (type == null) {
-            return "Junction";
+    private String formatDistanceChoice(double distance) {
+        if (distance <= 10.0) {
+            return String.format(Locale.US, "Decision point in %.0f metres.", Math.max(0, distance));
         }
-        switch (type) {
-            case Y_JUNCTION:
-                return "Y-junction";
-            case T_JUNCTION:
-                return "T-junction";
-            case THREE_WAY:
-                return "Three-way junction";
-            case CROSSROAD:
-            case FOUR_WAY:
-                return "Crossroads";
-            case COMPLEX:
-                return "Complex junction";
-            default:
-                return "Junction";
-        }
+        return "Decision point ahead.";
     }
 
     private void logDebug(DecisionPoint point, SnapResult snap, BranchMatch match, String instruction,
@@ -303,7 +393,7 @@ public class NavigationEngine {
         String threshold = match != null ? String.format(Locale.US, "%.0f°", match.toleranceDegrees) : "--";
         String branchDetails = describeBranches(point, match);
         return String.format(Locale.US,
-                "Junction ID: %s\nPass ID: %s\nType: %s\nIncoming bearing: %s\nOutgoing bearing: %s\nSigned angle: %s\nNearest branch difference: %s\nThreshold: %s\nSelected branch: %s\nBranches: %s\nDistance: %.0f m\nSegment: %d\nMovement history: %s\nConfidence: %s\nFallback reason: %s\nInstruction: %s\nStatus: %s",
+                "Junction ID: %s\nPass ID: %s\nType: %s\nIncoming bearing: %s\nOutgoing bearing: %s\nSigned angle: %s\nNearest branch difference: %s\nThreshold: %s\nSelected branch: %s\nBranches: %s\nDistance: %.0f m\nWarning threshold: %.0f m\nDirection threshold: %.0f m\nSegment: %d\nMovement history: %s\nConfidence: %s\nFallback reason: %s\nInstruction: %s\nStatus: %s",
                 point.getId(),
                 point.getPassId(),
                 point.getJunctionType(),
@@ -315,6 +405,8 @@ public class NavigationEngine {
                 selected,
                 branchDetails,
                 distance,
+                JUNCTION_WARNING_THRESHOLD_METERS,
+                JUNCTION_DIRECTION_DEFAULT_THRESHOLD_METERS,
                 point.getRouteSegmentIndex(),
                 hasMovementHistory ? "yes" : "no",
                 confidence,
@@ -347,22 +439,55 @@ public class NavigationEngine {
 
     private String stayInstruction(String junctionPrefix, Branch.RelativeDirection direction) {
         if (direction == Branch.RelativeDirection.LEFT || direction == Branch.RelativeDirection.SLIGHT_LEFT) {
-            return junctionPrefix + " ahead. Stay left.";
+            return "At the " + junctionPrefix + ", stay left.";
         }
         if (direction == Branch.RelativeDirection.RIGHT || direction == Branch.RelativeDirection.SLIGHT_RIGHT) {
-            return junctionPrefix + " ahead. Stay right.";
+            return "At the " + junctionPrefix + ", stay right.";
         }
         return junctionPrefix + " ahead.";
     }
 
     private String turnInstruction(String junctionPrefix, Branch.RelativeDirection direction) {
         if (direction == Branch.RelativeDirection.LEFT || direction == Branch.RelativeDirection.SLIGHT_LEFT) {
-            return junctionPrefix + " ahead. Turn left.";
+            return "At the " + junctionPrefix + ", turn left.";
         }
         if (direction == Branch.RelativeDirection.RIGHT || direction == Branch.RelativeDirection.SLIGHT_RIGHT) {
-            return junctionPrefix + " ahead. Turn right.";
+            return "At the " + junctionPrefix + ", turn right.";
         }
         return junctionPrefix + " ahead.";
+    }
+
+    private String passId(DecisionPoint point) {
+        if (point == null) {
+            return null;
+        }
+        if (point.getPassId() != null && !point.getPassId().isEmpty()) {
+            return point.getPassId();
+        }
+        return point.getId() + ":" + Math.round(point.getDistanceAlongRouteMeters());
+    }
+
+    private void logVoiceDebug(DecisionPoint point, NavigationLocation location, double progressMeters,
+                               Double nextDecisionDistance, JunctionInstruction instruction, double directionThresholdMeters) {
+        if (point == null) {
+            return;
+        }
+        try {
+            Log.d(VOICE_TAG, String.format(Locale.US,
+                    "progress=%.1f junction=%.1f distance=%.1f accuracy=%.1f warningThreshold=%.1f directionThreshold=%.1f instructionCreated=%d ttsRequest=-- ttsStart=-- passed=%s suppression=%s finalText=%s",
+                    progressMeters,
+                    point.getDistanceAlongRouteMeters(),
+                    nextDecisionDistance != null ? nextDecisionDistance : Double.NaN,
+                    location != null ? location.getAccuracyMeters() : Float.NaN,
+                    JUNCTION_WARNING_THRESHOLD_METERS,
+                    directionThresholdMeters,
+                    System.currentTimeMillis(),
+                    instruction != null && instruction.junctionPassed,
+                    instruction != null ? instruction.reason : "--",
+                    instruction != null && instruction.speechText != null ? instruction.speechText : "--"));
+        } catch (RuntimeException ignored) {
+            // Unit tests run without Android logging support.
+        }
     }
 
     private static final class BranchMatch {
@@ -388,11 +513,22 @@ public class NavigationEngine {
 
     private static final class JunctionInstruction {
         final String instruction;
+        final String speechText;
+        final String speechKind;
         final String reason;
+        final boolean warningAlreadySpoken;
+        final boolean directionAlreadySpoken;
+        final boolean junctionPassed;
 
-        JunctionInstruction(String instruction, String reason) {
+        JunctionInstruction(String instruction, String speechText, String speechKind, String reason,
+                            boolean warningAlreadySpoken, boolean directionAlreadySpoken, boolean junctionPassed) {
             this.instruction = instruction;
+            this.speechText = speechText;
+            this.speechKind = speechKind;
             this.reason = reason;
+            this.warningAlreadySpoken = warningAlreadySpoken;
+            this.directionAlreadySpoken = directionAlreadySpoken;
+            this.junctionPassed = junctionPassed;
         }
     }
 

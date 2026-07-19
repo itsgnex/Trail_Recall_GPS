@@ -22,7 +22,7 @@
         android:visibility="gone"
         app:cardCornerRadius="40dp"
         app:cardElevation="8dp"
-        app:layout_constraintBottom_toTopOf="@id/layoutControls"
+        app:layout_constraintBottom_toTopOf="@id/cardInfo"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/cardInfo">
@@ -41,12 +41,12 @@
         android:id="@+id/cardInfo"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_margin="16dp"
+        android:layout_margin="12dp"
         app:cardCornerRadius="8dp"
         app:cardElevation="4dp"
+        app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toTopOf="parent">
+        app:layout_constraintStart_toStartOf="parent">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -58,81 +58,184 @@
                 android:id="@+id/textResearchBanner"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="10dp"
+                android:layout_marginBottom="4dp"
                 android:background="@color/colorPrimary"
-                android:padding="10dp"
+                android:padding="6dp"
                 android:text="@string/research_banner"
                 android:textColor="@color/white"
                 android:textStyle="bold"
                 android:textAlignment="center" />
 
-            <GridLayout
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:columnCount="2"
-                android:rowCount="3">
+                android:orientation="vertical">
 
                 <TextView
                     android:id="@+id/textSteps"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_columnWeight="1"
                     android:text="Steps: 0"
                     android:textSize="16sp"
-                    android:textStyle="bold" />
+                    android:textStyle="bold"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/textDistance"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_columnWeight="1"
                     android:text="Distance: 0.00 m"
                     android:textSize="16sp"
-                    android:textStyle="bold" />
+                    android:textStyle="bold"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/textHeading"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_columnWeight="1"
-                    android:layout_marginTop="8dp"
-                    android:text="Heading: 0°" />
+                    android:text="Heading: 0°"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/textGPSAccuracy"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_columnWeight="1"
-                    android:layout_marginTop="8dp"
-                    android:text="GPS Acc: --" />
+                    android:text="GPS Acc: --"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/textCalibrationStatus"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_columnWeight="1"
-                    android:layout_marginTop="8dp"
-                    android:text="GPS: Calibrating..." />
+                    android:layout_marginTop="4dp"
+                    android:text="On route"
+                    android:textSize="13sp" />
 
                 <TextView
                     android:id="@+id/textCoordinates"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_columnWeight="1"
-                    android:layout_marginTop="8dp"
                     android:text="Coords: --"
-                    android:textSize="10sp" />
+                    android:textSize="10sp"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/textRouteGuide"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_columnSpan="2"
-                    android:layout_marginTop="10dp"
+                    android:layout_marginTop="8dp"
                     android:text="@string/route_guide_default"
-                    android:textStyle="bold" />
+                    android:textSize="24sp"
+                    android:textStyle="bold"
+                    android:textAllCaps="true" />
 
-            </GridLayout>
+                <TextView
+                    android:id="@+id/textRouteDirection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Outbound: START → DESTINATION"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:id="@+id/layoutAlternatePath"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/textAlternatePrompt"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:textSize="13sp" />
+
+                    <TextView
+                        android:id="@+id/textAlternateResult"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:id="@+id/layoutAlternateButtons"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical">
+
+                        <Button
+                            android:id="@+id/buttonAlternatePrimary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:minHeight="36dp"
+                            android:text="Check path"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/buttonAlternateSecondary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:minHeight="36dp"
+                            android:text="Check path"
+                            android:textSize="12sp"
+                            android:visibility="gone" />
+
+                        <Button
+                            android:id="@+id/buttonAlternateRepeat"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:minHeight="36dp"
+                            android:text="REPEAT"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/buttonAlternateNotNow"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:minHeight="36dp"
+                            android:text="Not now"
+                            android:textSize="12sp" />
+
+                    </LinearLayout>
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/textEndpointLegend"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Green = START · Red = DESTINATION"
+                    android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/buttonDiagnostics"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:minHeight="36dp"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:text="Show diagnostics"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
+                <CheckBox
+                    android:id="@+id/checkPauseForSpeech"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="36dp"
+                    android:text="Pause simulation for junction speech"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
+            </LinearLayout>
         </LinearLayout>
     </androidx.cardview.widget.CardView>
 
@@ -142,7 +245,7 @@
         android:layout_height="wrap_content"
         android:layout_margin="16dp"
         android:orientation="vertical"
-        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintBottom_toTopOf="@id/cardInfo"
         app:layout_constraintStart_toStartOf="parent">
 
         <Button
@@ -172,6 +275,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="@string/return_home" />
+
     </LinearLayout>
 
     <com.google.android.material.floatingactionbutton.FloatingActionButton
@@ -182,7 +286,7 @@
         android:clickable="true"
         android:focusable="true"
         android:src="@drawable/ic_gps"
-        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintBottom_toTopOf="@id/cardInfo"
         app:layout_constraintEnd_toEndOf="parent" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

@@ -160,6 +160,7 @@ public class SimulationLocationProvider implements LocationProvider {
                 point.getLongitude(),
                 3f,
                 bearing,
+                1.4,
                 System.currentTimeMillis(),
                 true
         ));

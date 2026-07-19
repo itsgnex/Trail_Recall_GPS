@@ -124,7 +124,7 @@ public class OsmCacheManager {
         }
         BoundingBox box = buildBoundingBox(route);
         String query = String.format(Locale.US,
-                "[out:json][timeout:25];(way[\"highway\"~\"^(footway|path|pedestrian|steps|track|living_street|residential|service)$\"][\"area\"!=\"yes\"][\"access\"!=\"private\"][\"access\"!=\"no\"][\"foot\"!=\"no\"](%.6f,%.6f,%.6f,%.6f););out body;>;out skel qt;",
+                "[out:json][timeout:25];(way[\"highway\"~\"^(footway|path|pedestrian|steps|track|living_street|residential|service)$\"][\"area\"!=\"yes\"][\"access\"!=\"private\"][\"access\"!=\"no\"][\"foot\"!=\"no\"][\"foot\"!=\"private\"](%.6f,%.6f,%.6f,%.6f););out body;>;out skel qt;",
                 box.getLatSouth(), box.getLonWest(), box.getLatNorth(), box.getLonEast());
 
         for (int attempt = 0; attempt < 3; attempt++) {

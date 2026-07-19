@@ -2,6 +2,7 @@ package nisargpatel.deadreckoning.activity;
 
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.widget.EditText;
@@ -70,6 +71,7 @@ public class DeveloperRouteBuilderActivity extends AppCompatActivity {
     private EditText editRouteName;
     private TextView textPointCount;
     private TextView textStatus;
+    private TextView textRouteInfo;
     private MaterialButton buttonDrawRoute;
     private MaterialButton buttonUndo;
     private MaterialButton buttonClear;
@@ -102,6 +104,7 @@ public class DeveloperRouteBuilderActivity extends AppCompatActivity {
         editRouteName = findViewById(R.id.editRouteName);
         textPointCount = findViewById(R.id.textPointCount);
         textStatus = findViewById(R.id.textStatus);
+        textRouteInfo = findViewById(R.id.textRouteInfo);
         buttonDrawRoute = findViewById(R.id.buttonDrawRoute);
         buttonUndo = findViewById(R.id.buttonUndo);
         buttonClear = findViewById(R.id.buttonClear);
@@ -122,6 +125,7 @@ public class DeveloperRouteBuilderActivity extends AppCompatActivity {
                 markGeometryDirty();
                 rebuildSimulationPoints();
                 renderRoute();
+                updateUi();
             }
         });
         buttonClear.setOnClickListener(v -> {
@@ -251,9 +255,9 @@ public class DeveloperRouteBuilderActivity extends AppCompatActivity {
         routeOverlays.add(routePolyline);
 
         if (!originalPoints.isEmpty()) {
-            routeOverlays.add(addMarker(originalPoints.get(0), "Start", 0xFF2E7D32));
+            routeOverlays.add(addEndpointMarker(originalPoints.get(0), "START", 0xFF2E7D32));
             if (originalPoints.size() > 1) {
-                routeOverlays.add(addMarker(originalPoints.get(originalPoints.size() - 1), "End", 0xFFC62828));
+                routeOverlays.add(addEndpointMarker(originalPoints.get(originalPoints.size() - 1), "DESTINATION", 0xFFC62828));
             }
         }
 
@@ -261,11 +265,15 @@ public class DeveloperRouteBuilderActivity extends AppCompatActivity {
         mapView.invalidate();
     }
 
-    private Marker addMarker(GeoPoint point, String title, int color) {
+    private Marker addEndpointMarker(GeoPoint point, String title, int color) {
         Marker marker = new Marker(mapView);
         marker.setPosition(point);
         marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM);
         marker.setTitle(title);
+        marker.setTextLabelBackgroundColor(color);
+        marker.setTextLabelForegroundColor(Color.WHITE);
+        marker.setTextLabelFontSize(34);
+        marker.setTextIcon(title);
         return marker;
     }
 
@@ -289,11 +297,28 @@ public class DeveloperRouteBuilderActivity extends AppCompatActivity {
         buttonClear.setEnabled(!originalPoints.isEmpty());
         buttonSimulate.setEnabled(loadedRoute != null && loadedRoute.getId() != null);
         buttonRebuildOsm.setEnabled(loadedRoute != null && loadedRoute.getId() != null);
+        if (textRouteInfo != null) {
+            textRouteInfo.setText(routeInfoText());
+        }
+    }
+
+    private String routeInfoText() {
+        GeoPoint start = !originalPoints.isEmpty() ? originalPoints.get(0) : null;
+        GeoPoint destination = originalPoints.size() > 1 ? originalPoints.get(originalPoints.size() - 1) : null;
+        return String.format(Locale.US,
+                "Start: %s\nDestination: %s\nDistance: %.0f m\nOutbound: START → DESTINATION\nReturn: DESTINATION → START",
+                start != null ? formatPoint(start) : "missing",
+                destination != null ? formatPoint(destination) : "missing",
+                DeveloperRouteStorage.routeDistanceMeters(originalPoints));
+    }
+
+    private String formatPoint(GeoPoint point) {
+        return String.format(Locale.US, "%.5f, %.5f", point.getLatitude(), point.getLongitude());
     }
 
     private void saveRoute() {
-        if (originalPoints.size() < 2) {
-            Toast.makeText(this, "Add at least two points first", Toast.LENGTH_LONG).show();
+        if (originalPoints.size() < 2 || originalPoints.get(0) == null || originalPoints.get(originalPoints.size() - 1) == null) {
+            Toast.makeText(this, "Add a valid START and DESTINATION first", Toast.LENGTH_LONG).show();
             return;
         }
 
@@ -306,6 +331,7 @@ public class DeveloperRouteBuilderActivity extends AppCompatActivity {
         route.setName(name);
         route.setSource(importedFromGpx ? DeveloperRoute.Source.GPX : DeveloperRoute.Source.DRAWN);
         route.setOriginalPoints(DeveloperRouteStorage.padAndCopy(originalPoints));
+        route.syncEndpointsFromOriginalPoints();
         if (simulationPoints.isEmpty()) {
             rebuildSimulationPoints();
         }
@@ -350,6 +376,10 @@ public class DeveloperRouteBuilderActivity extends AppCompatActivity {
                 textStatus.setText(status);
             }
         }), snapshot -> runOnUiThread(() -> {
+            if (routeStorage.getRoute(route.getId()) == null) {
+                textStatus.setText("OSM finished, but route was deleted");
+                return;
+            }
             if (snapshot == null) {
                 route.setOsmCacheStatus("OSM unavailable, route still saved");
             } else {
@@ -368,6 +398,10 @@ public class DeveloperRouteBuilderActivity extends AppCompatActivity {
     private void simulateCurrentRoute() {
         if (loadedRoute == null || loadedRoute.getId() == null) {
             Toast.makeText(this, "Save the route first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!loadedRoute.hasValidEndpoints()) {
+            Toast.makeText(this, "Saved route is missing START or DESTINATION", Toast.LENGTH_LONG).show();
             return;
         }
         Intent intent = new Intent(this, MainNavigationActivity.class);

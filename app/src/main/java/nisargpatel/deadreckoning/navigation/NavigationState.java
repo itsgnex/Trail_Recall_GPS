@@ -1,5 +1,8 @@
 package nisargpatel.deadreckoning.navigation;
 
+import java.util.HashSet;
+import java.util.Set;
+
 public class NavigationState {
 
     private int routeIndex = -1;
@@ -9,6 +12,9 @@ public class NavigationState {
     private boolean arrived;
     private double lastRouteDistanceMeters = Double.NaN;
     private int sampleCount;
+    private final Set<String> warnedJunctionPassIds = new HashSet<>();
+    private final Set<String> directedJunctionPassIds = new HashSet<>();
+    private final Set<String> passedJunctionPassIds = new HashSet<>();
 
     public int getRouteIndex() {
         return routeIndex;
@@ -64,5 +70,35 @@ public class NavigationState {
 
     public void setSampleCount(int sampleCount) {
         this.sampleCount = sampleCount;
+    }
+
+    public boolean hasWarned(String passId) {
+        return warnedJunctionPassIds.contains(passId);
+    }
+
+    public void markWarned(String passId) {
+        if (passId != null) {
+            warnedJunctionPassIds.add(passId);
+        }
+    }
+
+    public boolean hasDirected(String passId) {
+        return directedJunctionPassIds.contains(passId);
+    }
+
+    public void markDirected(String passId) {
+        if (passId != null) {
+            directedJunctionPassIds.add(passId);
+        }
+    }
+
+    public boolean hasPassed(String passId) {
+        return passedJunctionPassIds.contains(passId);
+    }
+
+    public void markPassed(String passId) {
+        if (passId != null) {
+            passedJunctionPassIds.add(passId);
+        }
     }
 }

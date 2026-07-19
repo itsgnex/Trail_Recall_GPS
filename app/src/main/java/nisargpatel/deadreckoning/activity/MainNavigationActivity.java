@@ -11,14 +11,19 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.location.Location;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
@@ -42,8 +47,12 @@ import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import nisargpatel.deadreckoning.R;
 import nisargpatel.deadreckoning.ReturnGuidancePhrases;
@@ -52,13 +61,18 @@ import nisargpatel.deadreckoning.model.Branch;
 import nisargpatel.deadreckoning.model.DecisionPoint;
 import nisargpatel.deadreckoning.model.RouteStatus;
 import nisargpatel.deadreckoning.model.Trip;
+import nisargpatel.deadreckoning.navigation.AlternativePathEvaluator;
+import nisargpatel.deadreckoning.navigation.AlternativePathResult;
 import nisargpatel.deadreckoning.navigation.GuidanceResult;
 import nisargpatel.deadreckoning.navigation.LocationProvider;
 import nisargpatel.deadreckoning.navigation.NavigationEngine;
 import nisargpatel.deadreckoning.navigation.NavigationLocation;
+import nisargpatel.deadreckoning.navigation.NavigationMode;
 import nisargpatel.deadreckoning.navigation.NavigationState;
 import nisargpatel.deadreckoning.navigation.RealGpsLocationProvider;
+import nisargpatel.deadreckoning.navigation.ReturnDecisionOptions;
 import nisargpatel.deadreckoning.navigation.SimulationLocationProvider;
+import nisargpatel.deadreckoning.navigation.TripState;
 import nisargpatel.deadreckoning.sensor.DeadReckoningEngine;
 import nisargpatel.deadreckoning.sensor.PreciseHeadingEstimator;
 import nisargpatel.deadreckoning.storage.DeveloperRouteStorage;
@@ -73,11 +87,23 @@ import nisargpatel.deadreckoning.trail.TrailSpeakBus;
 public class MainNavigationActivity extends AppCompatActivity implements SensorEventListener {
 
     private static final int LOCATION_PERMISSION_REQUEST = 1001;
+    private static final String VOICE_TAG = "JunctionVoiceDebug";
+    private static final long SIMULATION_SPEECH_PAUSE_MS = 1200L;
+
+    private enum AlternativeOfferState {
+        NOT_OFFERED,
+        OFFERED,
+        CALCULATING,
+        ANSWERED,
+        DECLINED,
+        PASSED
+    }
 
     private MapView mapView;
     private MyLocationNewOverlay locationOverlay;
     private Polyline pathOverlay;
     private Marker simulationMarker;
+    private final List<Overlay> endpointOverlays = new ArrayList<>();
     
     private FusedLocationProviderClient fusedLocationClient;
     private LocationCallback locationCallback;
@@ -105,25 +131,38 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private TextView textCalibrationStatus;
     private TextView textCoordinates;
     private TextView textRouteGuide;
+    private TextView textRouteDirection;
+    private TextView textAlternatePrompt;
+    private TextView textAlternateResult;
     private TextView textResearchBanner;
     private Button buttonStartStop;
     private Button buttonPause;
     private Button buttonReset;
     private Button buttonReturn;
+    private Button buttonDiagnostics;
+    private Button buttonAlternatePrimary;
+    private Button buttonAlternateSecondary;
+    private Button buttonAlternateRepeat;
+    private Button buttonAlternateNotNow;
+    private CheckBox checkPauseForSpeech;
+    private View layoutAlternatePath;
+    private View layoutAlternateButtons;
     private FloatingActionButton buttonCenterMap;
     private ImageView imageDirectionArrow;
     private MaterialCardView cardDirection;
 
     private List<GeoPoint> pathPoints = new ArrayList<>();
     private List<GeoPoint> activeReturnRoute = new ArrayList<>();
+    private List<GeoPoint> simulationTravelRoute = new ArrayList<>();
     private List<DecisionPoint> activeDecisionPoints = new ArrayList<>();
+    private List<DecisionPoint> outboundDecisionPoints = new ArrayList<>();
     private final List<Overlay> decisionOverlays = new ArrayList<>();
     private GeoPoint currentPosition = null;
     private GeoPoint startPosition = null;
     private GeoPoint lastGPSPoint = null;
     private boolean isTracking = false;
     private boolean isPaused = false;
-    private boolean isReturnMode = false;
+    private TripState tripState = TripState.OUTBOUND_TRAVELLING;
     private boolean useGPSForTrace = false;
     private int returnRouteIndex = -1;
     private boolean isViewMode = false;
@@ -132,6 +171,8 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private boolean simulationPlaying = false;
     private String simulationRouteAssetName = "straight_route.json";
     private String simulationRouteId = null;
+    private String activeRouteId = "active-route";
+    private String activeOsmRawJson = null;
     private Trip viewingTrip = null;
     private Trip latestSavedTrip = null;
     private TripStorage tripStorage;
@@ -142,6 +183,20 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private int initialReturnRouteIndex = -1;
     private boolean hasAnnouncedArrival = false;
     private boolean hasSpokenInitialFacing = false;
+    private long lastTtsDelayMillis = -1L;
+    private String latestDiagnosticsText = "Diagnostics will appear after the next navigation update.";
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AlternativePathEvaluator alternativePathEvaluator = new AlternativePathEvaluator();
+    private final ExecutorService alternatePathExecutor = Executors.newSingleThreadExecutor();
+    private final Map<String, AlternativeOfferState> alternateOfferStates = new HashMap<>();
+    private final Map<String, AlternativePathResult> alternatePathCache = new HashMap<>();
+    private String currentAlternatePassId = null;
+    private DecisionPoint currentAlternateJunction;
+    private Branch currentAlternateBranch;
+    private String currentJunctionQuestion;
+    private String latestAlternateDiagnostics = "Alternate path: not offered";
+    private int alternateSearchGeneration = 0;
+    private int simulationCycleId = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -186,7 +241,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                if (isReturnMode) {
+                if (isReturnMode()) {
                     stopReturnNavigation();
                 } else if (isSimulationMode && simulationPlaying) {
                     stopSimulation();
@@ -247,6 +302,9 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             if (textRouteGuide != null && !autoReturnMode) {
                 textRouteGuide.setText(getString(R.string.viewing_trip_on_map));
             }
+            if (textRouteDirection != null) {
+                textRouteDirection.setText("Outbound: START → DESTINATION");
+            }
             return true;
         } catch (Exception e) {
             e.printStackTrace();
@@ -285,12 +343,23 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         textCalibrationStatus = findViewById(R.id.textCalibrationStatus);
         textCoordinates = findViewById(R.id.textCoordinates);
         textRouteGuide = findViewById(R.id.textRouteGuide);
+        textRouteDirection = findViewById(R.id.textRouteDirection);
+        textAlternatePrompt = findViewById(R.id.textAlternatePrompt);
+        textAlternateResult = findViewById(R.id.textAlternateResult);
         textResearchBanner = findViewById(R.id.textResearchBanner);
 
         buttonStartStop = findViewById(R.id.buttonStartStop);
         buttonPause = findViewById(R.id.buttonPause);
         buttonReset = findViewById(R.id.buttonReset);
         buttonReturn = findViewById(R.id.buttonReturn);
+        buttonDiagnostics = findViewById(R.id.buttonDiagnostics);
+        buttonAlternatePrimary = findViewById(R.id.buttonAlternatePrimary);
+        buttonAlternateSecondary = findViewById(R.id.buttonAlternateSecondary);
+        buttonAlternateRepeat = findViewById(R.id.buttonAlternateRepeat);
+        buttonAlternateNotNow = findViewById(R.id.buttonAlternateNotNow);
+        checkPauseForSpeech = findViewById(R.id.checkPauseForSpeech);
+        layoutAlternatePath = findViewById(R.id.layoutAlternatePath);
+        layoutAlternateButtons = findViewById(R.id.layoutAlternateButtons);
         buttonCenterMap = findViewById(R.id.buttonCenterMap);
         imageDirectionArrow = findViewById(R.id.imageDirectionArrow);
         cardDirection = findViewById(R.id.cardDirection);
@@ -311,6 +380,21 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             }
         });
         buttonCenterMap.setOnClickListener(v -> centerOnCurrentPosition());
+        if (buttonDiagnostics != null) {
+            buttonDiagnostics.setOnClickListener(v -> showDiagnosticsDialog());
+            boolean debuggable = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            buttonDiagnostics.setVisibility((debuggable || isSimulationMode) ? View.VISIBLE : View.GONE);
+        }
+        if (buttonAlternateNotNow != null) {
+            buttonAlternateNotNow.setOnClickListener(v -> declineAlternateOffer());
+        }
+        if (buttonAlternateRepeat != null) {
+            buttonAlternateRepeat.setOnClickListener(v -> {
+                if (tripState == TripState.WAITING_FOR_JUNCTION_CHOICE && currentJunctionQuestion != null) {
+                    TrailSpeakBus.speakUrgentlyLatest(currentJunctionQuestion, null);
+                }
+            });
+        }
         
         if (buttonPause != null) {
             buttonPause.setOnClickListener(v -> {
@@ -324,6 +408,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
         if (isSimulationMode && textResearchBanner != null) {
             textResearchBanner.setText("SIMULATION MODE");
+        }
+        if (isSimulationMode && checkPauseForSpeech != null) {
+            checkPauseForSpeech.setVisibility(View.VISIBLE);
+            checkPauseForSpeech.setChecked(true);
         }
     }
     
@@ -353,7 +441,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             return;
         }
 
-        if (!isViewMode || isReturnMode) {
+        if (!isViewMode || isReturnMode()) {
             registerSensors();
         }
     }
@@ -377,6 +465,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         mapView = findViewById(R.id.mapView);
         mapView.setTileSource(TileSourceFactory.MAPNIK);
         mapView.setMultiTouchControls(true);
+        mapView.setPadding(0, 0, 0, 180);
 
         IMapController mapController = mapView.getController();
         mapController.setZoom(18.0);
@@ -397,7 +486,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (isSimulationMode) {
             return;
         }
-        if (isViewMode && !isReturnMode) {
+        if (isViewMode && !isReturnMode()) {
             return;
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
@@ -411,12 +500,44 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void updatePathOnMap() {
-        if (isReturnMode && activeReturnRoute != null && !activeReturnRoute.isEmpty()) {
+        List<GeoPoint> displayRoute = null;
+        if (isReturnMode() && activeReturnRoute != null && !activeReturnRoute.isEmpty()) {
+            displayRoute = activeReturnRoute;
             pathOverlay.setPoints(activeReturnRoute);
         } else if (!pathPoints.isEmpty()) {
+            displayRoute = pathPoints;
             pathOverlay.setPoints(pathPoints);
         }
+        renderEndpointMarkers(displayRoute);
         mapView.invalidate();
+    }
+
+    private void renderEndpointMarkers(List<GeoPoint> route) {
+        if (mapView == null) {
+            return;
+        }
+        mapView.getOverlays().removeAll(endpointOverlays);
+        endpointOverlays.clear();
+        if (route == null || route.isEmpty()) {
+            return;
+        }
+        endpointOverlays.add(endpointMarker(route.get(0), "START", 0xFF2E7D32));
+        if (route.size() > 1) {
+            endpointOverlays.add(endpointMarker(route.get(route.size() - 1), "DESTINATION", 0xFFC62828));
+        }
+        mapView.getOverlays().addAll(endpointOverlays);
+    }
+
+    private Marker endpointMarker(GeoPoint point, String title, int color) {
+        Marker marker = new Marker(mapView);
+        marker.setPosition(point);
+        marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM);
+        marker.setTitle(title);
+        marker.setTextLabelBackgroundColor(color);
+        marker.setTextLabelForegroundColor(Color.WHITE);
+        marker.setTextLabelFontSize(34);
+        marker.setTextIcon(title);
+        return marker;
     }
 
     private void initializeEngine() {
@@ -509,7 +630,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (isTracking) {
             deadReckoningEngine.calibrateWithGPS(toAndroidLocation(location));
 
-            if (isReturnMode) {
+            if (isReturnMode()) {
                 updateReturnGuidance(gpsPoint, location);
             } else if (useGPSForTrace && accuracy < 15) {
                 if (lastGPSPoint == null) {
@@ -525,7 +646,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 updatePathOnMap();
             }
 
-            if (!isReturnMode && startPosition == null && accuracy < 10) {
+            if (!isReturnMode() && startPosition == null && accuracy < 10) {
                 startPosition = gpsPoint;
                 mapView.getController().animateTo(startPosition);
             }
@@ -551,8 +672,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private void startTracking() {
         isTracking = true;
         isPaused = false;
-        isReturnMode = false;
+        tripState = TripState.OUTBOUND_TRAVELLING;
+        simulationCycleId++;
         activeReturnRoute.clear();
+        simulationTravelRoute = new ArrayList<>(pathPoints);
         deadReckoningEngine.start();
         pathPoints.clear();
         startPosition = null;
@@ -580,18 +703,18 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             if (buttonStartStop != null) {
                 buttonStartStop.setText(R.string.start);
             }
-            if (textRouteGuide != null) {
-                textRouteGuide.setText("Simulation paused");
-            }
+        if (textRouteGuide != null) {
+            textRouteGuide.setText("Simulation paused");
+        }
         } else {
             simulationLocationProvider.play();
             simulationPlaying = true;
             if (buttonStartStop != null) {
                 buttonStartStop.setText(R.string.pause);
             }
-            if (textRouteGuide != null) {
-                textRouteGuide.setText("Simulation running");
-            }
+        if (textRouteGuide != null) {
+            textRouteGuide.setText("Simulation running");
+        }
         }
     }
 
@@ -612,7 +735,13 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (!isSimulationMode || simulationLocationProvider == null) {
             return;
         }
+        tripState = TripState.OUTBOUND_TRAVELLING;
+        activeReturnRoute.clear();
+        simulationLocationProvider.setRoute(pathPoints);
+        activeDecisionPoints = new ArrayList<>(outboundDecisionPoints);
+        simulationLocationProvider.setDecisionPoints(activeDecisionPoints);
         resetNavigationState();
+        resetAlternatePathOffers();
         simulationLocationProvider.restart();
         simulationPlaying = true;
         if (buttonStartStop != null) {
@@ -635,7 +764,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             stopSimulation();
             return;
         }
-        if (isReturnMode) {
+        if (isReturnMode()) {
             stopReturnNavigation();
             return;
         }
@@ -654,6 +783,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
     private void stopSimulation() {
         simulationPlaying = false;
+        hideAlternatePathCard();
         if (simulationLocationProvider != null) {
             simulationLocationProvider.pause();
         }
@@ -663,6 +793,33 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
         if (buttonPause != null) {
             buttonPause.setText("1x");
+        }
+    }
+
+    private void startSimulationReturn() {
+        if (!isSimulationMode || simulationLocationProvider == null || pathPoints.size() < 2) {
+            return;
+        }
+        tripState = TripState.OUTBOUND_ARRIVED;
+        resetAlternatePathOffers();
+        TrailSpeakBus.speakUrgentlyLatest("You reached the destination. Now returning to the start.", null);
+
+        activeReturnRoute = new ArrayList<>(pathPoints);
+        List<GeoPoint> returnRoute = new ArrayList<>(activeReturnRoute);
+        Collections.reverse(returnRoute);
+        tripState = TripState.RETURN_TRAVELLING;
+        simulationTravelRoute = new ArrayList<>(returnRoute);
+        activeDecisionPoints = reverseDecisionPoints(outboundDecisionPoints, returnRoute);
+        resetNavigationState();
+        simulationLocationProvider.setRoute(returnRoute);
+        simulationLocationProvider.setDecisionPoints(activeDecisionPoints);
+        simulationLocationProvider.play();
+        simulationPlaying = true;
+        if (textRouteDirection != null) {
+            textRouteDirection.setText("RETURNING TO START");
+        }
+        if (textRouteGuide != null) {
+            textRouteGuide.setText("RETURNING TO START");
         }
     }
 
@@ -680,6 +837,11 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
         pathPoints.clear();
         pathPoints.addAll(route.toGeoPoints());
+        simulationCycleId++;
+        simulationTravelRoute = new ArrayList<>(pathPoints);
+        tripState = TripState.OUTBOUND_TRAVELLING;
+        activeRouteId = route.getName() != null ? route.getName() : simulationRouteAssetName;
+        activeOsmRawJson = null;
         currentPosition = pathPoints.get(0);
         startPosition = pathPoints.get(0);
         updatePathOnMap();
@@ -690,6 +852,9 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
         if (textRouteGuide != null) {
             textRouteGuide.setText("Simulation loading...");
+        }
+        if (textRouteDirection != null) {
+            textRouteDirection.setText("TRAVELLING TO DESTINATION");
         }
         if (buttonStartStop != null) {
             buttonStartStop.setText(R.string.pause);
@@ -711,7 +876,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         resetNavigationState();
         simulationPlaying = true;
         startLocationUpdates();
-        fetchOsmForRoute(route.getName() != null ? route.getName() : simulationRouteAssetName, pathPoints, null);
+        fetchOsmForRoute(activeRouteId, pathPoints, null);
     }
 
     private boolean loadSavedSimulationRoute() {
@@ -722,18 +887,24 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             finish();
             return true;
         }
+        route.syncEndpointsFromOriginalPoints();
 
         List<GeoPoint> savedPoints = route.getSimulationPoints() != null && !route.getSimulationPoints().isEmpty()
                 ? route.getSimulationPoints()
                 : route.getOriginalPoints();
-        if (savedPoints == null || savedPoints.size() < 2) {
-            Toast.makeText(this, "Saved route has no points", Toast.LENGTH_LONG).show();
+        if (savedPoints == null || savedPoints.size() < 2 || !route.hasValidEndpoints()) {
+            Toast.makeText(this, "Saved route needs a valid START and DESTINATION", Toast.LENGTH_LONG).show();
             finish();
             return true;
         }
 
         pathPoints.clear();
         pathPoints.addAll(savedPoints);
+        simulationCycleId++;
+        simulationTravelRoute = new ArrayList<>(pathPoints);
+        tripState = TripState.OUTBOUND_TRAVELLING;
+        activeRouteId = route.getId();
+        activeOsmRawJson = route.getOsmRawJson();
         currentPosition = pathPoints.get(0);
         startPosition = pathPoints.get(0);
         updatePathOnMap();
@@ -745,6 +916,9 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
         if (textRouteGuide != null) {
             textRouteGuide.setText("Simulation loading...");
+        }
+        if (textRouteDirection != null) {
+            textRouteDirection.setText("TRAVELLING TO DESTINATION");
         }
         if (buttonStartStop != null) {
             buttonStartStop.setText(R.string.pause);
@@ -764,6 +938,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (activeDecisionPoints.isEmpty() && route.getOsmRawJson() != null && !route.getOsmRawJson().isEmpty()) {
             activeDecisionPoints = new ArrayList<>(OsmJunctionDetector.detectDecisionPoints(pathPoints, route.getOsmRawJson()));
         }
+        outboundDecisionPoints = new ArrayList<>(activeDecisionPoints);
         if (simulationLocationProvider != null) {
             simulationLocationProvider.setRoute(pathPoints);
             simulationLocationProvider.setDecisionPoints(activeDecisionPoints);
@@ -783,7 +958,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void stopReturnNavigation() {
-        isReturnMode = false;
+        tripState = TripState.OUTBOUND_TRAVELLING;
         isTracking = false;
         isPaused = false;
         returnRouteIndex = -1;
@@ -858,7 +1033,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void startReturnNavigationFromTrip(Trip routeTrip) {
-        if (isReturnMode) {
+        if (isReturnMode()) {
             Toast.makeText(this, R.string.return_already_active, Toast.LENGTH_SHORT).show();
             return;
         }
@@ -874,10 +1049,12 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
 
         viewingTrip = routeTrip;
+        activeRouteId = routeTrip != null && routeTrip.getId() != null ? routeTrip.getId() : "return-route";
+        activeOsmRawJson = routeTrip != null ? routeTrip.getOsmRawJson() : null;
         activeReturnRoute = new ArrayList<>(route);
         activeDecisionPoints = new ArrayList<>();
         resetGuidancePhrases();
-        isReturnMode = true;
+        tripState = TripState.RETURN_TRAVELLING;
         isTracking = true;
         isPaused = false;
         returnRouteIndex = -1;
@@ -902,11 +1079,14 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (textRouteGuide != null) {
             textRouteGuide.setText("Route guide: route loaded — follow the arrow back");
         }
+        if (textRouteDirection != null) {
+            textRouteDirection.setText("RETURNING TO START");
+        }
 
         updatePathOnMap();
         fitRouteOnMap(activeReturnRoute);
         enableLocationOverlayIfNeeded();
-        loadDecisionPointsForRoute(routeTrip, getActiveTravelRoute(), routeTrip != null ? routeTrip.getId() : "return-route");
+        loadDecisionPointsForRoute(routeTrip, getActiveTravelRoute(), activeRouteId);
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED) {
             startLocationUpdates();
@@ -919,7 +1099,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void updateReturnGuidance(GeoPoint position, NavigationLocation location) {
-        if (!isReturnMode || position == null || activeReturnRoute.size() < 2) {
+        if (!isReturnMode() || position == null || activeReturnRoute.size() < 2) {
             return;
         }
 
@@ -958,6 +1138,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
 
         if (trip != null && trip.getOsmRawJson() != null && !trip.getOsmRawJson().isEmpty()) {
+            activeOsmRawJson = trip.getOsmRawJson();
             activeDecisionPoints = new ArrayList<>(OsmJunctionDetector.detectDecisionPoints(route, trip.getOsmRawJson()));
             if (simulationLocationProvider != null) {
                 simulationLocationProvider.setDecisionPoints(activeDecisionPoints);
@@ -968,7 +1149,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
         if (trip != null && trip.getOsmCacheVersion() == OsmCacheManager.CACHE_VERSION
                 && trip.getDecisionPoints() != null) {
-            activeDecisionPoints = isReturnMode
+            activeDecisionPoints = isReturnMode()
                     ? reverseDecisionPoints(trip.getDecisionPoints(), route)
                     : new ArrayList<>(trip.getDecisionPoints());
             if (simulationLocationProvider != null) {
@@ -995,7 +1176,11 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 return;
             }
             runOnUiThread(() -> {
+                activeOsmRawJson = snapshot.rawJson;
                 activeDecisionPoints = snapshot.decisionPoints != null ? new ArrayList<>(snapshot.decisionPoints) : new ArrayList<>();
+                if (isSimulationMode && navigationMode() == NavigationMode.OUTBOUND) {
+                    outboundDecisionPoints = new ArrayList<>(activeDecisionPoints);
+                }
                 if (simulationLocationProvider != null) {
                     simulationLocationProvider.setDecisionPoints(activeDecisionPoints);
                 }
@@ -1026,13 +1211,17 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
         if (result.getRouteStatus() == RouteStatus.ARRIVED) {
             if (isSimulationMode) {
+                if (tripState == TripState.OUTBOUND_TRAVELLING) {
+                    startSimulationReturn();
+                    return;
+                }
+                tripState = TripState.RETURN_ARRIVED;
                 simulationPlaying = false;
                 if (simulationLocationProvider != null) {
                     simulationLocationProvider.pause();
                 }
-            } else {
-                announceReturnArrival(getString(R.string.nav_speech_arrived));
             }
+            announceNavigationArrival();
         }
 
         if (location != null && location.getHeadingDegrees() != null && imageDirectionArrow != null
@@ -1043,32 +1232,656 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
 
         if (textRouteGuide != null) {
-            String guide = result.getInstruction();
-            if (guide == null) {
-                guide = result.getRouteStatus() == RouteStatus.ON_ROUTE ? "On route" : result.getRouteStatus().name();
-            }
-            if (result.getDistanceToNextDecisionPointMeters() != null) {
-                guide = String.format(Locale.getDefault(), "%s  ·  %.0f m", guide, result.getDistanceToNextDecisionPointMeters());
-            }
-            textRouteGuide.setText(guide);
+            textRouteGuide.setText(mainInstructionText(result));
         }
+        updateRouteDirectionPanel(result);
+        updateAlternatePathCard(result);
+        latestDiagnosticsText = navigationDiagnosticsText(result, location);
         if (textCalibrationStatus != null) {
-            if (isSimulationMode && result.getDebugSummary() != null) {
-                textCalibrationStatus.setText(result.getDebugSummary());
-            } else if (result.getRouteStatus() == RouteStatus.OFF_ROUTE) {
-                textCalibrationStatus.setText(String.format(Locale.getDefault(), "%.0f m off route", result.getDistanceToRouteMeters()));
+            if (result.getRouteStatus() == RouteStatus.OFF_ROUTE) {
+                textCalibrationStatus.setText("Off route");
             } else if (result.getRouteStatus() == RouteStatus.ARRIVED) {
-                textCalibrationStatus.setText(R.string.return_complete);
-            } else if (result.getNextDecisionPoint() != null && result.getDistanceToNextDecisionPointMeters() != null) {
-                textCalibrationStatus.setText(String.format(Locale.getDefault(), "Junction in %.0f m", result.getDistanceToNextDecisionPointMeters()));
+                textCalibrationStatus.setText(arrivalMessage());
+            } else {
+                textCalibrationStatus.setText("On route");
             }
         }
 
-        if (result.shouldSpeak() && result.getInstruction() != null && result.getRouteStatus() != RouteStatus.ARRIVED) {
-            speakGuidanceOnce(result.getInstruction());
+        if (result.shouldSpeak() && result.getSpeechText() != null && result.getRouteStatus() != RouteStatus.ARRIVED) {
+            speakNavigationInstruction(result);
         }
 
         renderNextJunctionHighlight(result.getNextDecisionPoint());
+    }
+
+    private void updateRouteDirectionPanel(GuidanceResult result) {
+        if (textRouteDirection == null) {
+            return;
+        }
+        String nextType = result != null && result.getNextDecisionPoint() != null
+                ? "Decision point"
+                : "Next";
+        String distance = result != null && result.getDistanceToNextDecisionPointMeters() != null
+                ? String.format(Locale.US, "%.0f m", result.getDistanceToNextDecisionPointMeters())
+                : "--";
+        textRouteDirection.setText(String.format(Locale.US,
+                "%s\n%s in %s",
+                travelDirectionLabel(),
+                nextType,
+                distance));
+    }
+
+    private void updateAlternatePathCard(GuidanceResult result) {
+        DecisionPoint junction = result != null ? result.getNextDecisionPoint() : null;
+        if (!canOfferAlternatePath(result, junction)) {
+            markCurrentAlternatePassed(result);
+            hideAlternatePathCard();
+            return;
+        }
+
+        String passId = passId(junction);
+        currentAlternateJunction = junction;
+        currentAlternatePassId = passId;
+        AlternativeOfferState state = alternateOfferStates.getOrDefault(passId, AlternativeOfferState.NOT_OFFERED);
+        if (state == AlternativeOfferState.DECLINED || state == AlternativeOfferState.PASSED) {
+            hideAlternatePathCard();
+            return;
+        }
+
+        List<GeoPoint> route = getActiveTravelRoute();
+        ReturnDecisionOptions options = returnDecisionOptions(junction);
+        Branch alternateBranch = options != null ? branchById(junction, options.getAlternateBranchId()) : null;
+        if (options == null || alternateBranch == null) {
+            hideAlternatePathCard();
+            latestAlternateDiagnostics = "Alternate path: no clear alternate branch";
+            return;
+        }
+
+        if (state == AlternativeOfferState.NOT_OFFERED) {
+            alternateOfferStates.put(passId, AlternativeOfferState.OFFERED);
+            if (isSimulationMode && simulationLocationProvider != null && simulationPlaying) {
+                simulationLocationProvider.pause();
+                simulationPlaying = false;
+                tripState = TripState.WAITING_FOR_JUNCTION_CHOICE;
+            }
+            if (!result.shouldSpeak()) {
+                currentJunctionQuestion = String.format(Locale.US,
+                        "Decision point ahead. The %s path is the way you came. Would you like me to check how long the %s path takes?",
+                        options.getSavedDirection(),
+                        options.getAlternateDirection());
+                TrailSpeakBus.speakUrgentlyLatest(currentJunctionQuestion, null);
+            }
+        }
+
+        showAlternateOffer(result, junction, options, alternateBranch);
+    }
+
+    private boolean canOfferAlternatePath(GuidanceResult result, DecisionPoint junction) {
+        if (navigationMode() != NavigationMode.RETURN || result == null || junction == null || result.getRouteStatus() != RouteStatus.ON_ROUTE
+                || result.isJunctionPassed() || result.getDistanceToNextDecisionPointMeters() == null
+                || returnDecisionOptions(junction) == null) {
+            return false;
+        }
+        AlternativeOfferState state = alternateOfferStates.getOrDefault(passId(junction), AlternativeOfferState.NOT_OFFERED);
+        double physicalDistance = currentPosition == null ? Double.MAX_VALUE
+                : currentPosition.distanceToAsDouble(new GeoPoint(junction.getLatitude(), junction.getLongitude()));
+        if (state == AlternativeOfferState.OFFERED || state == AlternativeOfferState.CALCULATING
+                || state == AlternativeOfferState.ANSWERED) {
+            return physicalDistance <= 8.0;
+        }
+        return result.getDistanceToNextDecisionPointMeters() <= 5.0 && physicalDistance <= 5.0;
+    }
+
+    private void showAlternateOffer(GuidanceResult result, DecisionPoint junction, ReturnDecisionOptions options, Branch alternateBranch) {
+        if (layoutAlternatePath == null || textAlternatePrompt == null || buttonAlternatePrimary == null
+                || buttonAlternateNotNow == null) {
+            return;
+        }
+        textAlternatePrompt.setText(String.format(Locale.US,
+                "RETURN DECISION\n\nRecommended:\n%s - THE WAY YOU CAME\n\nAlternative:\n%s - CHECK TIME TO START\n\nWhich way would you like to go?",
+                options.getSavedDirection().toUpperCase(Locale.US),
+                options.getAlternateDirection().toUpperCase(Locale.US)));
+        layoutAlternatePath.setVisibility(View.VISIBLE);
+
+        AlternativeOfferState state = alternateOfferStates.getOrDefault(passId(junction), AlternativeOfferState.OFFERED);
+        if (layoutAlternateButtons != null) {
+            layoutAlternateButtons.setVisibility(state == AlternativeOfferState.CALCULATING ? View.GONE : View.VISIBLE);
+        }
+        if (textAlternateResult != null) {
+            textAlternateResult.setVisibility(state == AlternativeOfferState.CALCULATING ? View.VISIBLE : View.GONE);
+            if (state == AlternativeOfferState.CALCULATING) {
+                textAlternateResult.setText("Checking path...");
+            }
+        }
+
+        buttonAlternatePrimary.setText(String.format(Locale.US, "TAKE %s", options.getSavedDirection().toUpperCase(Locale.US)));
+        buttonAlternatePrimary.setEnabled(state != AlternativeOfferState.CALCULATING);
+        buttonAlternatePrimary.setOnClickListener(v -> chooseSavedPath());
+        if (buttonAlternateSecondary != null) {
+            buttonAlternateSecondary.setVisibility(View.VISIBLE);
+            configureAlternateButton(buttonAlternateSecondary, junction, alternateBranch, options);
+        }
+        buttonAlternateNotNow.setText("STAY ON SAVED PATH");
+        buttonAlternateNotNow.setEnabled(state != AlternativeOfferState.CALCULATING);
+    }
+
+    private void configureAlternateButton(Button button, DecisionPoint junction, Branch branch, ReturnDecisionOptions options) {
+        if (button == null || branch == null) {
+            return;
+        }
+        button.setText(String.format(Locale.US, "CHECK %s", options.getAlternateDirection().toUpperCase(Locale.US)));
+        button.setEnabled(alternateOfferStates.getOrDefault(passId(junction), AlternativeOfferState.OFFERED)
+                != AlternativeOfferState.CALCULATING);
+        button.setOnClickListener(v -> checkAlternatePath(junction, branch));
+    }
+
+    private void checkAlternatePath(DecisionPoint junction, Branch branch) {
+        if (junction == null || branch == null) {
+            return;
+        }
+        currentAlternateJunction = junction;
+        currentAlternateBranch = branch;
+        String passId = passId(junction);
+        String cacheKey = alternateCacheKey(junction, branch);
+        AlternativePathResult cached = alternatePathCache.get(cacheKey);
+        if (cached != null) {
+            showAlternateResult(passId, cached);
+            return;
+        }
+
+        alternateOfferStates.put(passId, AlternativeOfferState.CALCULATING);
+        if (textAlternateResult != null) {
+            textAlternateResult.setText("Checking path...");
+            textAlternateResult.setVisibility(View.VISIBLE);
+        }
+        if (layoutAlternateButtons != null) {
+            layoutAlternateButtons.setVisibility(View.GONE);
+        }
+
+        int generation = ++alternateSearchGeneration;
+        List<GeoPoint> route = getActiveTravelRoute();
+        // The evaluator independently pins RETURN searches to this route's final START point.
+        GeoPoint target = arrivalEndpoint(route);
+        String rawJson = activeOsmRawJson != null ? activeOsmRawJson : "";
+        double progress = junction.getDistanceAlongRouteMeters();
+        NavigationMode mode = navigationMode();
+        ReturnDecisionOptions options = returnDecisionOptions(junction);
+        latestAlternateDiagnostics = String.format(Locale.US,
+                "Alternate path: search started\nJunction pass ID: %s\nSaved branch: %s\nAlternate branch: %s",
+                passId,
+                options != null ? options.getSavedDirection() : "--",
+                options != null ? options.getAlternateDirection() : alternativePathEvaluator.branchLabel(branch));
+
+        alternatePathExecutor.execute(() -> {
+            AlternativePathResult result = alternativePathEvaluator.evaluate(junction, branch, target, route, rawJson, progress, mode);
+            mainHandler.post(() -> {
+                if (generation != alternateSearchGeneration || !passId.equals(currentAlternatePassId)
+                        || alternateOfferStates.get(passId) == AlternativeOfferState.PASSED) {
+                    latestAlternateDiagnostics = diagnosticsForAlternate(passId, branch, result, "stale result ignored");
+                    return;
+                }
+                alternatePathCache.put(cacheKey, result);
+                showAlternateResult(passId, result);
+            });
+        });
+    }
+
+    private void showAlternateResult(String passId, AlternativePathResult result) {
+        alternateOfferStates.put(passId, AlternativeOfferState.ANSWERED);
+        if (layoutAlternatePath != null) {
+            layoutAlternatePath.setVisibility(View.VISIBLE);
+        }
+        if (layoutAlternateButtons != null) {
+            layoutAlternateButtons.setVisibility(View.VISIBLE);
+        }
+        if (textAlternateResult != null) {
+            textAlternateResult.setVisibility(View.VISIBLE);
+            textAlternateResult.setText(alternateResultText(result));
+        }
+        latestAlternateDiagnostics = diagnosticsForAlternate(passId, null, result, result.getReason());
+        TrailSpeakBus.speakUrgentlyLatest(alternateResultText(result), null);
+        if (buttonAlternatePrimary != null) {
+            ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
+            String saved = options != null ? options.getSavedDirection() : alternativePathEvaluator.recommendedLabel(currentAlternateJunction, getActiveTravelRoute());
+            buttonAlternatePrimary.setText(String.format(Locale.US, "TAKE %s - SAVED", saved.toUpperCase(Locale.US)));
+            buttonAlternatePrimary.setEnabled(true);
+            buttonAlternatePrimary.setOnClickListener(v -> chooseSavedPath());
+        }
+        if (buttonAlternateSecondary != null) {
+            boolean usable = !result.getPathPoints().isEmpty();
+            ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
+            String alternate = options != null ? options.getAlternateDirection() : result.getBranchDirection();
+            buttonAlternateSecondary.setVisibility(View.VISIBLE);
+            buttonAlternateSecondary.setText(usable
+                    ? String.format(Locale.US, "TAKE %s - ALTERNATE", alternate.toUpperCase(Locale.US))
+                    : "ALTERNATE UNAVAILABLE");
+            buttonAlternateSecondary.setEnabled(usable);
+            buttonAlternateSecondary.setOnClickListener(v -> chooseAlternatePath(result));
+        }
+    }
+
+    private void chooseAlternatePath(AlternativePathResult result) {
+        if (!isSimulationMode || simulationLocationProvider == null || currentAlternateJunction == null
+                || result == null || result.getPathPoints().isEmpty()) {
+            return;
+        }
+        List<GeoPoint> selectedRoute = new ArrayList<>();
+        selectedRoute.add(new GeoPoint(currentAlternateJunction.getLatitude(), currentAlternateJunction.getLongitude()));
+        GeoPathUtils.appendUniquePoints(selectedRoute, result.getPathPoints());
+        if (result.isReconnectsToSavedRoute()) {
+            appendSavedRouteAfterProgress(selectedRoute, result.getReconnectProgressMeters());
+        }
+        simulationTravelRoute = new ArrayList<>(selectedRoute);
+        simulationLocationProvider.setRoute(simulationTravelRoute);
+        simulationLocationProvider.play();
+        simulationPlaying = true;
+        tripState = TripState.RETURN_TRAVELLING_AFTER_CHOICE;
+        alternateOfferStates.put(currentAlternatePassId, AlternativeOfferState.ANSWERED);
+        TrailSpeakBus.speakUrgentlyLatest("Taking the alternate path. Continue toward the start.", null);
+        hideAlternatePathCard();
+    }
+
+    private void appendSavedRouteAfterProgress(List<GeoPoint> target, double progressMeters) {
+        List<GeoPoint> savedRoute = getActiveTravelRoute();
+        double traveled = 0;
+        for (int i = 1; i < savedRoute.size(); i++) {
+            double segment = savedRoute.get(i - 1).distanceToAsDouble(savedRoute.get(i));
+            traveled += segment;
+            if (traveled >= progressMeters) {
+                target.add(savedRoute.get(i));
+            }
+        }
+    }
+
+    private String alternateResultText(AlternativePathResult result) {
+        ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
+        String branch = options != null ? options.getAlternateDirection()
+                : result.getBranchDirection() != null ? result.getBranchDirection() : "other";
+        if (navigationMode() == NavigationMode.RETURN
+                && (result.isReachesDestination() || result.isReconnectsToSavedRoute())) {
+            String recommended = options != null ? options.getSavedDirection()
+                    : alternativePathEvaluator.recommendedLabel(currentAlternateJunction, getActiveTravelRoute());
+            return String.format(Locale.US,
+                    "The %s path is the way you came and takes about %.0f minutes to the start. "
+                            + "The %s path also reaches the start and takes about %.0f minutes. Which way would you like to go?",
+                    recommended, Math.max(1, result.getSavedRemainingDistanceMeters()
+                            / AlternativePathEvaluator.DEFAULT_WALKING_SPEED_METERS_PER_SECOND / 60.0),
+                    branch, Math.max(1, result.getEstimatedMinutes()));
+        }
+        if (result.getStatus() == AlternativePathResult.Status.REACHES_DESTINATION) {
+            return String.format(Locale.US,
+                    "The %s path also reaches the destination. It takes about %.0f minutes and adds about %.0f minutes.",
+                    branch, Math.max(1, result.getEstimatedMinutes()), Math.max(0, result.getExtraMinutes()));
+        }
+        if (result.getStatus() == AlternativePathResult.Status.RECONNECTS_TO_SAVED_ROUTE) {
+            return String.format(Locale.US,
+                    "The %s path reconnects to your saved route. It adds about %.0f minutes.",
+                    branch, Math.max(0, result.getExtraMinutes()));
+        }
+        if (result.getStatus() == AlternativePathResult.Status.SAME_TIME) {
+            return String.format(Locale.US,
+                    "The %s path reconnects to your route and takes about the same amount of time.",
+                    branch);
+        }
+        if (result.getStatus() == AlternativePathResult.Status.CONFIRMED_DEAD_END
+                || result.getStatus() == AlternativePathResult.Status.DOES_NOT_CONNECT) {
+            return String.format(Locale.US,
+                    "The %s path is mapped as a dead end and does not provide a route to the start.",
+                    branch);
+        }
+        if (result.getStatus() == AlternativePathResult.Status.NO_ROUTE_WITHIN_LIMIT) {
+            return String.format(Locale.US,
+                    "I could not find a reasonable walking route from the %s path back to the start within 45 minutes.", branch);
+        }
+        if (result.getStatus() == AlternativePathResult.Status.INSUFFICIENT_MAP_DATA) {
+            return String.format(Locale.US,
+                    "I cannot confirm where the %s path goes because the available map data is incomplete.", branch);
+        }
+        return String.format(Locale.US,
+                "I cannot confirm where the %s path goes. Stay on the saved route.",
+                branch);
+    }
+
+    private void declineAlternateOffer() {
+        if (currentAlternatePassId != null) {
+            alternateOfferStates.put(currentAlternatePassId, AlternativeOfferState.DECLINED);
+            latestAlternateDiagnostics = "Alternate path: declined for " + currentAlternatePassId;
+        }
+        hideAlternatePathCard();
+        chooseSavedPath();
+    }
+
+    private void chooseSavedPath() {
+        if (currentAlternatePassId != null) {
+            alternateOfferStates.put(currentAlternatePassId, AlternativeOfferState.ANSWERED);
+        }
+        tripState = TripState.RETURN_TRAVELLING_AFTER_CHOICE;
+        TrailSpeakBus.speakUrgentlyLatest("Taking the saved path, the way you came. Continue toward the start.", null);
+        if (isSimulationMode && simulationLocationProvider != null) {
+            simulationPlaying = true;
+            simulationLocationProvider.play();
+        }
+        hideAlternatePathCard();
+    }
+
+    private void markCurrentAlternatePassed(GuidanceResult result) {
+        if (currentAlternatePassId == null) {
+            return;
+        }
+        if (result == null || result.getNextDecisionPoint() == null || result.isJunctionPassed()
+                || result.getRouteStatus() == RouteStatus.ARRIVED) {
+            alternateOfferStates.put(currentAlternatePassId, AlternativeOfferState.PASSED);
+            currentAlternatePassId = null;
+        }
+    }
+
+    private void hideAlternatePathCard() {
+        if (layoutAlternatePath != null) {
+            layoutAlternatePath.setVisibility(View.GONE);
+        }
+    }
+
+    private void resetAlternatePathOffers() {
+        alternateOfferStates.clear();
+        currentAlternatePassId = null;
+        currentAlternateJunction = null;
+        currentAlternateBranch = null;
+        currentJunctionQuestion = null;
+        alternateSearchGeneration++;
+        latestAlternateDiagnostics = "Alternate path: not offered";
+        hideAlternatePathCard();
+    }
+
+    private String alternateCacheKey(DecisionPoint junction, Branch branch) {
+        return String.format(Locale.US, "%s:%s:%s:%s",
+                activeRouteId,
+                passId(junction),
+                branch != null ? branch.getNodeId() : "none",
+                navigationMode());
+    }
+
+    private String diagnosticsForAlternate(String passId, Branch branch, AlternativePathResult result, String reason) {
+        ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
+        return String.format(Locale.US,
+                "Alternate path\nJunction pass ID: %s\nNavigation mode: %s\nTarget: START\nSaved branch ID: %s\nAlternate branch ID: %s\nIncoming bearing: %s\nSaved outgoing bearing: %s\nSigned angle: %s\nSaved direction: %s\nAlternate direction: %s\nUI recommendation: %s\nVoice recommendation: %s\nSelected alternate branch: %s\nForced first edge: %s -> %s\nPath search started: yes\nGraph node count: %d\nExplored node count: %d\nStart node: %s\nTarget node: %s\nReconnect node: %s\nSaved remaining distance: %s\nAlternate route distance: %s\nExtra distance: %s\nAlternate total minutes: %s\nExtra minutes: %s\nSearch limit reached: %s\nFinal result status: %s\nFailure reason: %s",
+                passId,
+                navigationMode(),
+                options != null ? options.getSavedBranchId() : "--",
+                options != null ? options.getAlternateBranchId() : "--",
+                options != null ? String.format(Locale.US, "%.0f°", options.getIncomingBearing()) : "--",
+                options != null ? String.format(Locale.US, "%.0f°", options.getSavedBearing()) : "--",
+                options != null ? String.format(Locale.US, "%.0f°", options.getSignedAngle()) : "--",
+                options != null ? options.getSavedDirection() : "--",
+                options != null ? options.getAlternateDirection() : "--",
+                options != null ? options.getRecommendationText() : "--",
+                currentJunctionQuestion != null ? currentJunctionQuestion : "--",
+                branch != null ? alternativePathEvaluator.branchLabel(branch) : result.getBranchDirection(),
+                result.getStartNodeId(),
+                branch != null ? branch.getNodeId() : "--",
+                result.getGraphNodeCount(),
+                result.getExploredNodeCount(),
+                result.getStartNodeId(),
+                result.getDestinationNodeId(),
+                result.getReconnectNodeId() != null ? result.getReconnectNodeId() : "--",
+                formatMeters(result.getSavedRemainingDistanceMeters()),
+                formatMeters(result.getTotalDistanceMeters()),
+                formatMeters(result.getExtraDistanceMeters()),
+                Double.isNaN(result.getEstimatedMinutes()) ? "--" : String.format(Locale.US, "%.1f", result.getEstimatedMinutes()),
+                Double.isNaN(result.getExtraMinutes()) ? "--" : String.format(Locale.US, "%.1f", result.getExtraMinutes()),
+                result.isSearchLimitReached() ? "yes" : "no",
+                result.getStatus(),
+                reason != null ? reason : "--");
+    }
+
+    private String formatMeters(double meters) {
+        return Double.isNaN(meters) ? "--" : String.format(Locale.US, "%.1f m", meters);
+    }
+
+    private String mainInstructionText(GuidanceResult result) {
+        if (result == null) {
+            return "ON ROUTE";
+        }
+        String instruction = result.getInstruction();
+        if (result.getRouteStatus() == RouteStatus.ARRIVED) {
+            return arrivalMessage();
+        }
+        ReturnDecisionOptions options = returnDecisionOptions(result.getNextDecisionPoint());
+        if (navigationMode() == NavigationMode.RETURN && options != null
+                && result.getRouteStatus() == RouteStatus.ON_ROUTE && !result.isJunctionPassed()
+                && result.getDistanceToNextDecisionPointMeters() != null
+                && result.getDistanceToNextDecisionPointMeters() <= result.getDirectionThresholdMeters()) {
+            return directionInstructionText(options.getSavedDirection());
+        }
+        if (instruction == null || instruction.isEmpty()) {
+            return result.getRouteStatus() == RouteStatus.ON_ROUTE ? "ON ROUTE" : result.getRouteStatus().name();
+        }
+        String lower = instruction.toLowerCase(Locale.US);
+        if (lower.contains("stay left")) {
+            return "STAY LEFT";
+        }
+        if (lower.contains("stay right")) {
+            return "STAY RIGHT";
+        }
+        if (lower.contains("turn left")) {
+            return "TURN LEFT";
+        }
+        if (lower.contains("turn right")) {
+            return "TURN RIGHT";
+        }
+        if (lower.contains("continue straight")) {
+            return "CONTINUE STRAIGHT";
+        }
+        return instruction;
+    }
+
+    private String directionInstructionText(String direction) {
+        if ("left".equals(direction)) {
+            return "STAY LEFT";
+        }
+        if ("right".equals(direction)) {
+            return "STAY RIGHT";
+        }
+        return "CONTINUE STRAIGHT";
+    }
+
+    private ReturnDecisionOptions returnDecisionOptions(DecisionPoint junction) {
+        return alternativePathEvaluator.returnDecisionOptions(junction, getActiveTravelRoute());
+    }
+
+    private Branch branchById(DecisionPoint junction, String branchId) {
+        if (junction == null || branchId == null || junction.getBranches() == null) {
+            return null;
+        }
+        for (Branch branch : junction.getBranches()) {
+            if (branch != null && branchId.equals(branch.getNodeId())) {
+                return branch;
+            }
+        }
+        return null;
+    }
+
+    private void showDiagnosticsDialog() {
+        if (buttonDiagnostics != null) {
+            buttonDiagnostics.setText("Hide diagnostics");
+        }
+        TextView diagnosticsView = new TextView(this);
+        diagnosticsView.setText(latestDiagnosticsText);
+        diagnosticsView.setTextIsSelectable(true);
+        diagnosticsView.setPadding(24, 24, 24, 24);
+        diagnosticsView.setTextSize(12f);
+
+        android.widget.ScrollView scrollView = new android.widget.ScrollView(this);
+        scrollView.addView(diagnosticsView);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Diagnostics")
+                .setView(scrollView)
+                .setPositiveButton("Hide diagnostics", null)
+                .setOnDismissListener(dialog -> {
+                    if (buttonDiagnostics != null) {
+                        buttonDiagnostics.setText("Show diagnostics");
+                    }
+                })
+                .show();
+    }
+
+    private String navigationDiagnosticsText(GuidanceResult result, NavigationLocation location) {
+        List<GeoPoint> route = getActiveTravelRoute();
+        DecisionPoint nextDecisionPoint = result != null ? result.getNextDecisionPoint() : null;
+        ReturnDecisionOptions options = returnDecisionOptions(nextDecisionPoint);
+        double totalDistance = DeveloperRouteStorage.routeDistanceMeters(route);
+        double remaining = result != null && !Double.isNaN(result.getRouteProgressMeters())
+                ? Math.max(0, totalDistance - result.getRouteProgressMeters())
+                : Double.NaN;
+        GeoPoint endpoint = arrivalEndpoint(route);
+        double endpointDistance = endpoint != null && location != null
+                ? location.toGeoPoint().distanceToAsDouble(endpoint)
+                : Double.NaN;
+        String arrivalReason = result != null && result.getRouteStatus() == RouteStatus.ARRIVED
+                ? String.format(Locale.US, "remaining %.1f m, endpoint %.1f m", remaining, endpointDistance)
+                : "not arrived";
+        return String.format(Locale.US,
+                "Simulation cycle ID: %d\nTrip state: %s\nNavigation mode: %s\nCurrent route direction: %s\nArrival target: %s\nDistance remaining: %s\nCurrent endpoint distance: %s\nArrival reason: %s\n\n%s\n\n%s\nProgress: %.0f m\nDetected junction type: %s\nUnique branch count: %s\nSaved branch ID: %s\nAlternate branch ID: %s\nIncoming bearing: %s\nSaved outgoing bearing: %s\nSigned angle: %s\nSaved direction: %s\nAlternate direction: %s\nUI recommendation: %s\nVoice recommendation: %s\nDirection consistency: %s\nDistance: %s\nRecommended: %s\nWarning spoken: %s\nDirection spoken: %s\nJunction passed: %s\nSimulation paused: %s\nLast TTS delay: %s\nSuppression: %s",
+                simulationCycleId,
+                tripState,
+                navigationMode(),
+                currentRouteDirection(),
+                arrivalTarget(),
+                Double.isNaN(remaining) ? "--" : String.format(Locale.US, "%.1f m", remaining),
+                Double.isNaN(endpointDistance) ? "--" : String.format(Locale.US, "%.1f m", endpointDistance),
+                arrivalReason,
+                result != null && result.getDebugSummary() != null ? result.getDebugSummary() : "Navigation diagnostics",
+                latestAlternateDiagnostics,
+                result != null ? result.getRouteProgressMeters() : Double.NaN,
+                nextDecisionPoint != null ? nextDecisionPoint.getJunctionType() : "--",
+                nextDecisionPoint != null && nextDecisionPoint.getBranches() != null
+                        ? nextDecisionPoint.getBranches().size() : "--",
+                options != null ? options.getSavedBranchId() : "--",
+                options != null ? options.getAlternateBranchId() : "--",
+                options != null ? String.format(Locale.US, "%.0f°", options.getIncomingBearing()) : "--",
+                options != null ? String.format(Locale.US, "%.0f°", options.getSavedBearing()) : "--",
+                options != null ? String.format(Locale.US, "%.0f°", options.getSignedAngle()) : "--",
+                options != null ? options.getSavedDirection() : "--",
+                options != null ? options.getAlternateDirection() : "--",
+                options != null ? options.getRecommendationText() : "--",
+                currentJunctionQuestion != null ? currentJunctionQuestion : "--",
+                directionConsistency(result, options),
+                result != null && result.getDistanceToNextDecisionPointMeters() != null ? String.format(Locale.US, "%.0f m", result.getDistanceToNextDecisionPointMeters()) : "--",
+                result != null && result.getInstruction() != null ? result.getInstruction() : "--",
+                result != null && result.isWarningAlreadySpoken() ? "yes" : "no",
+                result != null && result.isDirectionAlreadySpoken() ? "yes" : "no",
+                result != null && result.isJunctionPassed() ? "yes" : "no",
+                simulationLocationProvider != null && !simulationPlaying ? "yes" : "no",
+                lastTtsDelayMillis >= 0 ? lastTtsDelayMillis + " ms" : "--",
+                result != null && result.getSuppressionReason() != null ? result.getSuppressionReason() : "--");
+    }
+
+    private String directionConsistency(GuidanceResult result, ReturnDecisionOptions options) {
+        if (result == null || options == null) {
+            return "--";
+        }
+        String saved = options.getSavedDirection();
+        String main = mainInstructionText(result).toLowerCase(Locale.US);
+        boolean mainMatches = main.contains(saved);
+        boolean voiceMatches = currentJunctionQuestion == null || currentJunctionQuestion.toLowerCase(Locale.US).contains(saved);
+        return mainMatches && voiceMatches ? "PASS" : "FAIL";
+    }
+
+    private String travelDirectionLabel() {
+        if (navigationMode() == NavigationMode.RETURN) {
+            return "RETURNING TO START";
+        }
+        if (isSimulationMode) {
+            return "TRAVELLING TO DESTINATION";
+        }
+        return "Outbound: START → DESTINATION";
+    }
+
+    private NavigationMode navigationMode() {
+        return tripState.getNavigationMode();
+    }
+
+    private boolean isReturnMode() {
+        return tripState.isReturn();
+    }
+
+    private String currentRouteDirection() {
+        return navigationMode() == NavigationMode.RETURN ? "DESTINATION → START" : "START → DESTINATION";
+    }
+
+    private String arrivalTarget() {
+        return navigationMode() == NavigationMode.RETURN ? "START" : "DESTINATION";
+    }
+
+    private String arrivalMessage() {
+        return navigationMode() == NavigationMode.RETURN
+                ? "You returned to the start."
+                : "You reached the destination.";
+    }
+
+    private String passId(DecisionPoint point) {
+        if (point == null) {
+            return "none";
+        }
+        if (point.getPassId() != null && !point.getPassId().isEmpty()) {
+            return point.getPassId();
+        }
+        return point.getId() != null ? point.getId() : String.valueOf(point.getDistanceAlongRouteMeters());
+    }
+
+    private GeoPoint arrivalEndpoint(List<GeoPoint> travelRoute) {
+        if (travelRoute == null || travelRoute.isEmpty()) {
+            return null;
+        }
+        return travelRoute.get(travelRoute.size() - 1);
+    }
+
+    private void speakNavigationInstruction(GuidanceResult result) {
+        DecisionPoint point = result.getNextDecisionPoint();
+        if (point != null && result.getRouteProgressMeters() >= point.getDistanceAlongRouteMeters() - NavigationEngine.JUNCTION_PASSED_MARGIN_METERS) {
+            logVoiceRequest(result, "suppressed before TTS: junction passed", -1L);
+            return;
+        }
+        maybePauseSimulationForSpeech(result);
+        long requestedAt = TrailSpeakBus.speakLatest(result.getSpeechText(), (text, requestTime, startTime) -> {
+            lastTtsDelayMillis = Math.max(0, startTime - requestTime);
+            Log.d(VOICE_TAG, String.format(Locale.US,
+                    "ttsStart=%d ttsDelay=%d finalText=%s",
+                    startTime,
+                    lastTtsDelayMillis,
+                    text));
+        });
+        logVoiceRequest(result, "requested", requestedAt);
+        lastSpokenGuidance = result.getSpeechText();
+    }
+
+    private void maybePauseSimulationForSpeech(GuidanceResult result) {
+        if (!isSimulationMode || simulationLocationProvider == null || checkPauseForSpeech == null
+                || !checkPauseForSpeech.isChecked() || !"direction".equals(result.getSpeechKind())) {
+            return;
+        }
+        simulationLocationProvider.pause();
+        mainHandler.postDelayed(() -> {
+            if (isSimulationMode && simulationPlaying && simulationLocationProvider != null) {
+                simulationLocationProvider.play();
+            }
+        }, SIMULATION_SPEECH_PAUSE_MS);
+    }
+
+    private void logVoiceRequest(GuidanceResult result, String reason, long requestedAt) {
+        DecisionPoint point = result.getNextDecisionPoint();
+        Log.d(VOICE_TAG, String.format(Locale.US,
+                "progress=%.1f junction=%.1f distance=%.1f accuracy=-- warningThreshold=%.1f directionThreshold=%.1f instructionCreated=%d ttsRequest=%d ttsStart=-- passed=%s suppression=%s finalText=%s",
+                result.getRouteProgressMeters(),
+                point != null ? point.getDistanceAlongRouteMeters() : Double.NaN,
+                result.getDistanceToNextDecisionPointMeters() != null ? result.getDistanceToNextDecisionPointMeters() : Double.NaN,
+                result.getWarningThresholdMeters(),
+                result.getDirectionThresholdMeters(),
+                System.currentTimeMillis(),
+                requestedAt,
+                result.isJunctionPassed(),
+                reason,
+                result.getSpeechText() != null ? result.getSpeechText() : "--"));
     }
 
     private void renderNextJunctionHighlight(DecisionPoint decisionPoint) {
@@ -1131,7 +1944,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private List<GeoPoint> getActiveTravelRoute() {
-        if (isReturnMode && activeReturnRoute.size() > 1) {
+        if (isSimulationMode && simulationTravelRoute.size() > 1) {
+            return new ArrayList<>(simulationTravelRoute);
+        }
+        if (isReturnMode() && activeReturnRoute.size() > 1) {
             List<GeoPoint> reversed = new ArrayList<>(activeReturnRoute);
             Collections.reverse(reversed);
             return reversed;
@@ -1213,20 +2029,27 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         initialReturnRouteIndex = -1;
         hasAnnouncedArrival = false;
         hasSpokenInitialFacing = false;
+        resetAlternatePathOffers();
     }
 
     private void resetNavigationState() {
         navigationState = new NavigationState();
+        resetAlternatePathOffers();
     }
 
-    private void announceReturnArrival(String message) {
+    private void announceNavigationArrival() {
         if (hasAnnouncedArrival) {
             return;
         }
         hasAnnouncedArrival = true;
         returnRouteIndex = 0;
-        textRouteGuide.setText(R.string.return_complete);
-        textCalibrationStatus.setText(getString(R.string.return_complete));
+        String message = arrivalMessage();
+        if (textRouteGuide != null) {
+            textRouteGuide.setText(message);
+        }
+        if (textCalibrationStatus != null) {
+            textCalibrationStatus.setText(message);
+        }
         if (cardDirection != null) {
             cardDirection.setVisibility(View.VISIBLE);
         }
@@ -1348,7 +2171,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         deadReckoningEngine.reset();
         pathPoints.clear();
         activeReturnRoute.clear();
-        isReturnMode = false;
+        tripState = TripState.OUTBOUND_TRAVELLING;
         activeDecisionPoints.clear();
         updatePathOnMap();
         if (textRouteGuide != null) {
@@ -1358,6 +2181,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void centerOnCurrentPosition() {
+        if (isSimulationMode && !pathPoints.isEmpty()) {
+            fitRouteOnMap(pathPoints);
+            return;
+        }
         if (currentPosition != null) {
             mapView.getController().animateTo(currentPosition);
         } else if (locationOverlay != null && locationOverlay.getMyLocation() != null) {
@@ -1443,7 +2270,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
         float heading = (float) deadReckoningEngine.getHeading();
         textHeading.setText(String.format(Locale.getDefault(), "Heading: %.1f°", heading));
-        if (!isReturnMode && imageDirectionArrow != null) {
+        if (!isReturnMode() && imageDirectionArrow != null) {
             imageDirectionArrow.setRotation(heading);
         }
 
@@ -1451,7 +2278,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             textSteps.setText(String.format(Locale.getDefault(), "Steps: %d", deadReckoningEngine.getStepCount()));
             textDistance.setText(String.format(Locale.getDefault(), "Distance: %.2f m", deadReckoningEngine.getDistance()));
 
-            if (!isReturnMode) {
+            if (!isReturnMode()) {
                 if (deadReckoningEngine.isCalibrated()) {
                     textCalibrationStatus.setText(String.format(Locale.getDefault(), "Calibrated (%d pts)", deadReckoningEngine.getCalibrationPoints()));
                 } else {
@@ -1469,7 +2296,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     protected void onResume() {
         super.onResume();
         mapView.onResume();
-        if (!isSimulationMode && (!isViewMode || isReturnMode)) {
+        if (!isSimulationMode && (!isViewMode || isReturnMode())) {
             registerSensors();
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
                     == PackageManager.PERMISSION_GRANTED) {
@@ -1496,16 +2323,22 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     @Override
+    protected void onDestroy() {
+        alternatePathExecutor.shutdownNow();
+        super.onDestroy();
+    }
+
+    @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == LOCATION_PERMISSION_REQUEST) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 enableLocationOverlayIfNeeded();
                 startLocationUpdates();
-                if (isReturnMode && !isSimulationMode) {
+                if (isReturnMode() && !isSimulationMode) {
                     registerSensors();
                 }
-            } else if (isReturnMode || autoReturnMode) {
+            } else if (isReturnMode() || autoReturnMode) {
                 Toast.makeText(this, R.string.location_required_for_return, Toast.LENGTH_LONG).show();
             }
         }

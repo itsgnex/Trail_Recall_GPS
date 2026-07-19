@@ -11,6 +11,9 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.lang.reflect.Type;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -27,11 +30,15 @@ public class DeveloperRouteStorage {
     private final Gson gson;
 
     public DeveloperRouteStorage(Context context) {
-        this.storageFile = new File(context.getFilesDir(), FILE_NAME);
+        this(new File(context.getFilesDir(), FILE_NAME));
+    }
+
+    DeveloperRouteStorage(File storageFile) {
+        this.storageFile = storageFile;
         this.gson = TripJson.createGson();
     }
 
-    public List<DeveloperRoute> getAllRoutes() {
+    public synchronized List<DeveloperRoute> getAllRoutes() {
         if (!storageFile.exists()) {
             return new ArrayList<>();
         }
@@ -44,7 +51,7 @@ public class DeveloperRouteStorage {
         }
     }
 
-    public DeveloperRoute getRoute(String id) {
+    public synchronized DeveloperRoute getRoute(String id) {
         for (DeveloperRoute route : getAllRoutes()) {
             if (route != null && route.getId() != null && route.getId().equals(id)) {
                 return route;
@@ -53,7 +60,7 @@ public class DeveloperRouteStorage {
         return null;
     }
 
-    public void saveRoute(DeveloperRoute route) {
+    public synchronized void saveRoute(DeveloperRoute route) {
         if (route == null || route.getId() == null) {
             return;
         }
@@ -73,13 +80,13 @@ public class DeveloperRouteStorage {
         write(routes);
     }
 
-    public void deleteRoute(String id) {
+    public synchronized void deleteRoute(String id) {
         List<DeveloperRoute> routes = getAllRoutes();
         routes.removeIf(route -> route != null && id.equals(route.getId()));
         write(routes);
     }
 
-    public void renameRoute(String id, String newName) {
+    public synchronized void renameRoute(String id, String newName) {
         DeveloperRoute route = getRoute(id);
         if (route == null) {
             return;
@@ -88,7 +95,7 @@ public class DeveloperRouteStorage {
         saveRoute(route);
     }
 
-    public DeveloperRoute duplicateRoute(String id) {
+    public synchronized DeveloperRoute duplicateRoute(String id) {
         DeveloperRoute original = getRoute(id);
         if (original == null) {
             return null;
@@ -98,6 +105,8 @@ public class DeveloperRouteStorage {
         copy.setName(baseName + " Copy");
         copy.setSource(original.getSource());
         copy.setOriginalPoints(new ArrayList<>(original.getOriginalPoints() != null ? original.getOriginalPoints() : new ArrayList<>()));
+        copy.setStartPoint(original.getStartPoint());
+        copy.setDestinationPoint(original.getDestinationPoint());
         copy.setSimulationPoints(new ArrayList<>(original.getSimulationPoints() != null ? original.getSimulationPoints() : new ArrayList<>()));
         copy.setBoundingBox(original.getBoundingBox());
         copy.setOsmCacheStatus(original.getOsmCacheStatus());
@@ -108,14 +117,30 @@ public class DeveloperRouteStorage {
     }
 
     private void write(List<DeveloperRoute> routes) {
+        File tempFile = new File(storageFile.getParentFile(), storageFile.getName() + ".tmp");
         try {
             if (!storageFile.getParentFile().exists()) {
                 storageFile.getParentFile().mkdirs();
             }
-            try (FileWriter writer = new FileWriter(storageFile)) {
+            for (DeveloperRoute route : routes) {
+                if (route != null) {
+                    route.syncEndpointsFromOriginalPoints();
+                }
+            }
+            try (FileWriter writer = new FileWriter(tempFile)) {
                 gson.toJson(routes, writer);
             }
+            try {
+                Files.move(tempFile.toPath(), storageFile.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tempFile.toPath(), storageFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (Exception ignored) {
+            if (tempFile.exists()) {
+                tempFile.delete();
+            }
         }
     }
 

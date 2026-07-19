@@ -41,7 +41,12 @@ public final class OsmJunctionDetector {
             return graph;
         }
 
-        OverpassResponse response = new Gson().fromJson(rawJson, OverpassResponse.class);
+        OverpassResponse response;
+        try {
+            response = new Gson().fromJson(rawJson, OverpassResponse.class);
+        } catch (RuntimeException e) {
+            return graph;
+        }
         if (response == null || response.elements == null) {
             return graph;
         }
@@ -276,7 +281,24 @@ public final class OsmJunctionDetector {
             }
             deduped.add(branch);
         }
+        if (deduped.size() > 1) {
+            Branch first = deduped.get(0);
+            Branch last = deduped.get(deduped.size() - 1);
+            double wrapDelta = Math.abs(GeoPathUtils.signedAngleDelta(first.getBearing(), last.getBearing()));
+            if (wrapDelta <= 15.0) {
+                Branch keep = closerToRoute(first, last, routeBearingDegrees);
+                keep.setSavedRouteBranch(first.isSavedRouteBranch() || last.isSavedRouteBranch());
+                deduped.set(0, keep);
+                deduped.remove(deduped.size() - 1);
+            }
+        }
         return deduped;
+    }
+
+    private static Branch closerToRoute(Branch a, Branch b, double routeBearingDegrees) {
+        double aDelta = Math.abs(GeoPathUtils.signedAngleDelta(a.getBearing(), routeBearingDegrees));
+        double bDelta = Math.abs(GeoPathUtils.signedAngleDelta(b.getBearing(), routeBearingDegrees));
+        return aDelta <= bDelta ? a : b;
     }
 
     private static double normalizeBearing360(double bearing) {
@@ -455,6 +477,9 @@ public final class OsmJunctionDetector {
         if (highway == null) {
             return false;
         }
+        if ("yes".equals(tags.get("area"))) {
+            return false;
+        }
         if (!highway.matches("^(footway|path|pedestrian|steps|track|living_street|residential|service)$")) {
             return false;
         }
@@ -462,6 +487,7 @@ public final class OsmJunctionDetector {
         if ("private".equals(access) || "no".equals(access) || "destination".equals(access)) {
             return false;
         }
-        return !"no".equals(tags.get("foot"));
+        String foot = tags.get("foot");
+        return !"no".equals(foot) && !"private".equals(foot);
     }
 }

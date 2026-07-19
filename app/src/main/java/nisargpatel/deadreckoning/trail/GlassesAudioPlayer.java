@@ -37,6 +37,11 @@ public final class GlassesAudioPlayer {
     private static MediaPlayer activePlayer;
     private static TextToSpeech androidTts;
     private static boolean androidTtsReady;
+    private static long speechGeneration;
+
+    public interface SpeechStartListener {
+        void onSpeechStart(String text, long requestedAtMillis, long startedAtMillis);
+    }
 
     private GlassesAudioPlayer() {
     }
@@ -58,24 +63,80 @@ public final class GlassesAudioPlayer {
     }
 
     public static void speak(Context context, String text) {
+        speakInternal(context, text, null, false);
+    }
+
+    public static long speakLatest(Context context, String text, SpeechStartListener listener) {
+        return speakInternal(context, text, listener, true);
+    }
+
+    public static long speakLocalLatest(Context context, String text, SpeechStartListener listener) {
         if (text == null || text.trim().isEmpty()) {
-            return;
+            return -1L;
+        }
+        long requestedAt = System.currentTimeMillis();
+        synchronized (GlassesAudioPlayer.class) {
+            ++speechGeneration;
+            releasePlayer();
+            if (androidTts != null) {
+                androidTts.stop();
+            }
+        }
+        MAIN.post(() -> speakWithAndroidTts(context.getApplicationContext(), text.trim(), requestedAt, listener));
+        return requestedAt;
+    }
+
+    public static void prepareLocal(Context context) {
+        MAIN.post(() -> ensureAndroidTts(context.getApplicationContext()));
+    }
+
+    private static long speakInternal(Context context, String text, SpeechStartListener listener, boolean latestOnly) {
+        if (text == null || text.trim().isEmpty()) {
+            return -1L;
         }
         Context app = context.getApplicationContext();
+        long requestedAt = System.currentTimeMillis();
+        long generation;
+        synchronized (GlassesAudioPlayer.class) {
+            generation = latestOnly ? ++speechGeneration : speechGeneration;
+            if (latestOnly) {
+                releasePlayer();
+                if (androidTts != null) {
+                    androidTts.stop();
+                }
+            }
+        }
         new Thread(() -> {
             String trimmed = text.trim();
             try {
                 byte[] wav = fetchWav(app, trimmed);
+                if (latestOnly && !isCurrentGeneration(generation)) {
+                    Log.i(TAG, "dropping stale TTS before playback: " + trimmed);
+                    return;
+                }
                 File tempFile = File.createTempFile("glass-audio-", ".wav", app.getCacheDir());
                 try (FileOutputStream out = new FileOutputStream(tempFile)) {
                     out.write(wav);
                 }
-                MAIN.post(() -> playWavOnMainThread(app, tempFile, trimmed));
+                MAIN.post(() -> {
+                    if (latestOnly && !isCurrentGeneration(generation)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tempFile.delete();
+                        Log.i(TAG, "dropping stale TTS on main thread: " + trimmed);
+                        return;
+                    }
+                    playWavOnMainThread(app, tempFile, trimmed, requestedAt, listener);
+                });
             } catch (Throwable t) {
                 Log.w(TAG, "Mac TTS unavailable, using phone TTS: " + t.getMessage());
-                MAIN.post(() -> speakWithAndroidTts(app, trimmed));
+                MAIN.post(() -> {
+                    if (!latestOnly || isCurrentGeneration(generation)) {
+                        speakWithAndroidTts(app, trimmed, requestedAt, listener);
+                    }
+                });
             }
         }, "GlassesAudioPlayer").start();
+        return requestedAt;
     }
 
     private static String macHost(Context context) {
@@ -146,7 +207,14 @@ public final class GlassesAudioPlayer {
         }
     }
 
-    private static void speakWithAndroidTts(Context context, String text) {
+    private static boolean isCurrentGeneration(long generation) {
+        synchronized (GlassesAudioPlayer.class) {
+            return generation == speechGeneration;
+        }
+    }
+
+    private static void speakWithAndroidTts(Context context, String text, long requestedAt,
+                                           SpeechStartListener listener) {
         ensureAndroidTts(context);
         if (!androidTtsReady || androidTts == null) {
             Log.e(TAG, "Phone TTS not ready");
@@ -156,6 +224,9 @@ public final class GlassesAudioPlayer {
         androidTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override
             public void onStart(String utteranceId) {
+                if (listener != null) {
+                    listener.onSpeechStart(text, requestedAt, System.currentTimeMillis());
+                }
             }
 
             @Override
@@ -184,7 +255,8 @@ public final class GlassesAudioPlayer {
         });
     }
 
-    private static void playWavOnMainThread(Context context, File tempFile, String label) {
+    private static void playWavOnMainThread(Context context, File tempFile, String label, long requestedAt,
+                                            SpeechStartListener listener) {
         try {
             MediaPlayer player = new MediaPlayer();
             player.setAudioAttributes(new AudioAttributes.Builder()
@@ -216,6 +288,9 @@ public final class GlassesAudioPlayer {
             }
             markAppAudioPlaying(true);
             player.start();
+            if (listener != null) {
+                listener.onSpeechStart(label, requestedAt, System.currentTimeMillis());
+            }
             Log.i(TAG, "glasses audio playing (route audio to Mentra Live in phone Bluetooth settings)");
         } catch (Throwable t) {
             markAppAudioPlaying(false);

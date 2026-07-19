@@ -77,6 +77,7 @@ public class RealGpsLocationProvider implements LocationProvider {
                 location.getLongitude(),
                 location.hasAccuracy() ? location.getAccuracy() : Float.NaN,
                 heading,
+                location.hasSpeed() ? (double) location.getSpeed() : null,
                 location.getTime(),
                 false
         );

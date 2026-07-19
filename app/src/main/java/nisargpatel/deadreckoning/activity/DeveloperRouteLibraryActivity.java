@@ -12,9 +12,7 @@ import android.widget.Toast;
 
 import androidx.appcompat.app.AlertDialog;
 
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
@@ -71,19 +69,26 @@ public class DeveloperRouteLibraryActivity extends ListActivity {
                 : route.getOriginalPoints() != null ? route.getOriginalPoints().size() : 0;
         int junctions = route.getDecisionPoints() != null ? route.getDecisionPoints().size() : 0;
         String status = route.getOsmCacheStatus() != null ? route.getOsmCacheStatus() : "Not processed";
-        String updated = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(new Date(route.getUpdatedAt()));
         double distanceMeters = DeveloperRouteStorage.routeDistanceMeters(
                 route.getSimulationPoints() != null && !route.getSimulationPoints().isEmpty()
                         ? route.getSimulationPoints()
                         : route.getOriginalPoints());
-        return String.format(Locale.US, "%s\n%s · %d pts · %.0fm · %d junctions\n%s\nUpdated %s",
+        return String.format(Locale.US, "%s\nSTART %s\nDESTINATION %s\n%s · %d pts · %.0fm · %d junctions\n%s",
                 name,
+                formatPoint(route.getStartPoint()),
+                formatPoint(route.getDestinationPoint()),
                 source,
                 points,
                 distanceMeters,
                 junctions,
-                status,
-                updated);
+                status);
+    }
+
+    private String formatPoint(org.osmdroid.util.GeoPoint point) {
+        if (point == null) {
+            return "missing";
+        }
+        return String.format(Locale.US, "%.5f, %.5f", point.getLatitude(), point.getLongitude());
     }
 
     private void showRouteActions(DeveloperRoute route) {
@@ -124,6 +129,11 @@ public class DeveloperRouteLibraryActivity extends ListActivity {
     }
 
     private void simulateRoute(DeveloperRoute route) {
+        if (route == null || route.getSimulationPoints() == null || route.getSimulationPoints().size() < 2
+                || !route.hasValidEndpoints()) {
+            Toast.makeText(this, "Route needs a valid START and DESTINATION", Toast.LENGTH_LONG).show();
+            return;
+        }
         Intent intent = new Intent(this, MainNavigationActivity.class);
         intent.putExtra("simulation_mode", true);
         intent.putExtra("simulation_route_id", route.getId());
@@ -182,6 +192,11 @@ public class DeveloperRouteLibraryActivity extends ListActivity {
                 .refreshAsync(route.getId(), route.getSimulationPoints(), null, status -> runOnUiThread(() -> {
                     route.setOsmCacheStatus(status != null ? status : "Downloading OSM");
                 }), snapshot -> runOnUiThread(() -> {
+                    if (routeStorage.getRoute(route.getId()) == null) {
+                        refreshRoutes();
+                        Toast.makeText(this, "OSM finished, but route was deleted", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
                     if (snapshot != null) {
                         route.setOsmCacheStatus("Ready for simulation");
                         route.setOsmRawJson(snapshot.rawJson);
