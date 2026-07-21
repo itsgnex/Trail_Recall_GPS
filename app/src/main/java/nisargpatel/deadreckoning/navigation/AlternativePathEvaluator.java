@@ -15,6 +15,7 @@ import nisargpatel.deadreckoning.model.Branch;
 import nisargpatel.deadreckoning.model.DecisionPoint;
 import nisargpatel.deadreckoning.model.OsmGraph;
 import nisargpatel.deadreckoning.model.OsmNode;
+import nisargpatel.deadreckoning.model.RouteBoundingBox;
 import nisargpatel.deadreckoning.storage.DeveloperRouteStorage;
 import nisargpatel.deadreckoning.storage.OsmJunctionDetector;
 import nisargpatel.deadreckoning.util.GeoPathUtils;
@@ -30,6 +31,7 @@ public class AlternativePathEvaluator {
     public static final double MAX_ALTERNATE_DISTANCE_METERS = 3_000.0;
     public static final double MAX_ALTERNATE_WALKING_MINUTES = 45.0;
     public static final int MAX_EXPLORED_NODES = 5_000;
+    public static final double CACHE_BOUNDARY_MARGIN_METERS = 30.0;
 
     private final double walkingSpeedMetersPerSecond;
 
@@ -117,6 +119,18 @@ public class AlternativePathEvaluator {
                                           String rawOsmJson,
                                           double currentRouteProgressMeters,
                                           NavigationMode navigationMode) {
+        return evaluate(junction, alternateBranch, arrivalTarget, travelRoute, rawOsmJson,
+                currentRouteProgressMeters, navigationMode, null);
+    }
+
+    public AlternativePathResult evaluate(DecisionPoint junction,
+                                          Branch alternateBranch,
+                                          GeoPoint arrivalTarget,
+                                          List<GeoPoint> travelRoute,
+                                          String rawOsmJson,
+                                          double currentRouteProgressMeters,
+                                          NavigationMode navigationMode,
+                                          RouteBoundingBox cacheBounds) {
         OsmGraph graph = OsmJunctionDetector.parseGraph(rawOsmJson);
         int nodeCount = graph.getNodes().size();
         String junctionNodeId = nodeId(junction);
@@ -152,12 +166,13 @@ public class AlternativePathEvaluator {
 
         double firstEdgeDistance = point(junctionNode).distanceToAsDouble(point(firstNode));
         SearchResult search = dijkstra(graph, junctionNodeId, alternateNodeId, destinationNodeId,
-                travelRoute, currentRouteProgressMeters, firstEdgeDistance);
+                travelRoute, currentRouteProgressMeters, firstEdgeDistance, cacheBounds);
         double savedRemaining = Math.max(0, DeveloperRouteStorage.routeDistanceMeters(travelRoute) - currentRouteProgressMeters);
 
         if (search.bestTotalDistanceMeters == Double.MAX_VALUE) {
             return failure(search.failureStatus, alternateBranch, nodeCount, junctionNodeId, destinationNodeId,
-                    search.reason, search.exploredNodeCount, search.searchLimitReached, savedRemaining);
+                    search.reason, search.exploredNodeCount, search.searchLimitReached, savedRemaining,
+                    search.terminalNodeIds, search.nearestBoundaryDistanceMeters);
         }
 
         double extraDistance = search.bestTotalDistanceMeters - savedRemaining;
@@ -189,7 +204,9 @@ public class AlternativePathEvaluator {
                 search.reconnectNodeId,
                 pathPoints(graph, search.pathNodeIds),
                 search.exploredNodeCount,
-                search.searchLimitReached);
+                search.searchLimitReached,
+                search.terminalNodeIds,
+                search.nearestBoundaryDistanceMeters);
     }
 
     private SearchResult dijkstra(OsmGraph graph,
@@ -198,7 +215,8 @@ public class AlternativePathEvaluator {
                                   String destinationNodeId,
                                   List<GeoPoint> route,
                                   double currentProgress,
-                                  double firstEdgeDistance) {
+                                  double firstEdgeDistance,
+                                  RouteBoundingBox cacheBounds) {
         Map<String, Double> distance = new HashMap<>();
         Map<String, String> previous = new HashMap<>();
         PriorityQueue<NodeDistance> queue = new PriorityQueue<>(Comparator.comparingDouble(item -> item.distanceMeters));
@@ -229,6 +247,7 @@ public class AlternativePathEvaluator {
             if (node == null) {
                 continue;
             }
+            best.exploredNodeIds.add(current.nodeId);
             if (current.nodeId.equals(destinationNodeId) && current.distanceMeters < best.bestTotalDistanceMeters) {
                 best.bestTotalDistanceMeters = current.distanceMeters;
                 best.reachesDestination = true;
@@ -255,6 +274,8 @@ public class AlternativePathEvaluator {
                 }
             }
 
+            int availableNeighbors = 0;
+            int queuedNeighbors = 0;
             for (String neighborId : node.getConnectedNodeIds()) {
                 if (current.nodeId.equals(firstNodeId) && neighborId.equals(junctionNodeId)) {
                     continue;
@@ -263,6 +284,7 @@ public class AlternativePathEvaluator {
                 if (neighbor == null) {
                     continue;
                 }
+                availableNeighbors++;
                 double nextDistance = current.distanceMeters + point(node).distanceToAsDouble(point(neighbor));
                 if (nextDistance > maxDistance) {
                     best.searchLimitReached = true;
@@ -274,14 +296,25 @@ public class AlternativePathEvaluator {
                     distance.put(neighborId, nextDistance);
                     previous.put(neighborId, current.nodeId);
                     queue.add(new NodeDistance(neighborId, nextDistance));
+                    queuedNeighbors++;
                 }
+            }
+            if (availableNeighbors == 0 || queuedNeighbors == 0) {
+                best.terminalNodeIds.add(current.nodeId);
+                best.nearestBoundaryDistanceMeters = Math.min(best.nearestBoundaryDistanceMeters,
+                        distanceToBoundaryMeters(node, cacheBounds));
             }
         }
 
         if (best.bestTotalDistanceMeters == Double.MAX_VALUE) {
             if (best.failureStatus == null) {
-                best.failureStatus = AlternativePathResult.Status.CONFIRMED_DEAD_END;
-                best.reason = "mapped walking branch has no route to the target";
+                if (best.nearestBoundaryDistanceMeters <= CACHE_BOUNDARY_MARGIN_METERS) {
+                    best.failureStatus = AlternativePathResult.Status.INSUFFICIENT_MAP_COVERAGE;
+                    best.reason = "Alternate search reached the edge of the downloaded map area.";
+                } else {
+                    best.failureStatus = AlternativePathResult.Status.CONFIRMED_DEAD_END;
+                    best.reason = "mapped walking branch has no route to the target";
+                }
             }
         }
         return best;
@@ -379,6 +412,15 @@ public class AlternativePathEvaluator {
                                           String startNodeId, String destinationNodeId, String reason,
                                           int exploredNodeCount, boolean searchLimitReached,
                                           double savedRemaining) {
+        return failure(status, branch, nodeCount, startNodeId, destinationNodeId, reason,
+                exploredNodeCount, searchLimitReached, savedRemaining, Collections.emptyList(), Double.NaN);
+    }
+
+    private AlternativePathResult failure(AlternativePathResult.Status status, Branch branch, int nodeCount,
+                                          String startNodeId, String destinationNodeId, String reason,
+                                          int exploredNodeCount, boolean searchLimitReached,
+                                          double savedRemaining, List<String> terminalNodeIds,
+                                          double nearestBoundaryDistanceMeters) {
         return new AlternativePathResult(status,
                 branchLabel(branch),
                 false,
@@ -397,7 +439,9 @@ public class AlternativePathEvaluator {
                 null,
                 Collections.emptyList(),
                 exploredNodeCount,
-                searchLimitReached);
+                searchLimitReached,
+                terminalNodeIds,
+                nearestBoundaryDistanceMeters);
     }
 
     public String branchLabel(Branch branch) {
@@ -462,6 +506,23 @@ public class AlternativePathEvaluator {
         return new GeoPoint(node.getLatitude(), node.getLongitude());
     }
 
+    private double distanceToBoundaryMeters(OsmNode node, RouteBoundingBox bounds) {
+        if (node == null || bounds == null) {
+            return Double.MAX_VALUE;
+        }
+        double lat = node.getLatitude();
+        double lon = node.getLongitude();
+        if (lat >= bounds.getNorth() || lat <= bounds.getSouth() || lon >= bounds.getEast() || lon <= bounds.getWest()) {
+            return 0.0;
+        }
+        GeoPoint point = point(node);
+        double north = point.distanceToAsDouble(new GeoPoint(bounds.getNorth(), lon));
+        double south = point.distanceToAsDouble(new GeoPoint(bounds.getSouth(), lon));
+        double east = point.distanceToAsDouble(new GeoPoint(lat, bounds.getEast()));
+        double west = point.distanceToAsDouble(new GeoPoint(lat, bounds.getWest()));
+        return Math.min(Math.min(north, south), Math.min(east, west));
+    }
+
     private static final class NodeDistance {
         final String nodeId;
         final double distanceMeters;
@@ -488,5 +549,8 @@ public class AlternativePathEvaluator {
         AlternativePathResult.Status failureStatus;
         int exploredNodeCount;
         boolean searchLimitReached;
+        List<String> exploredNodeIds = new ArrayList<>();
+        List<String> terminalNodeIds = new ArrayList<>();
+        double nearestBoundaryDistanceMeters = Double.MAX_VALUE;
     }
 }

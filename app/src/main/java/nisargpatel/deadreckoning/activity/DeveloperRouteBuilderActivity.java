@@ -386,6 +386,9 @@ public class DeveloperRouteBuilderActivity extends AppCompatActivity {
                 route.setOsmCacheStatus("Ready for simulation");
                 route.setOsmRawJson(snapshot.rawJson);
                 route.setDecisionPoints(snapshot.decisionPoints);
+                route.setOsmCacheBounds(snapshot.bounds);
+                route.setOsmFetchTimestamp(snapshot.fetchTimestamp);
+                route.setOsmCacheExpansionLevel(snapshot.expansionLevel);
             }
             routeStorage.saveRoute(route);
             if (loadedRoute != null && route.getId().equals(loadedRoute.getId())) {

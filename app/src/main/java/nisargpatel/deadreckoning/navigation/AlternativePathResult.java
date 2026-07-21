@@ -17,6 +17,7 @@ public class AlternativePathResult {
         CONFIRMED_DEAD_END,
         NO_ROUTE_WITHIN_LIMIT,
         INSUFFICIENT_MAP_DATA,
+        INSUFFICIENT_MAP_COVERAGE,
         SEARCH_LIMIT_REACHED,
         AMBIGUOUS_BRANCH
     }
@@ -40,6 +41,8 @@ public class AlternativePathResult {
     private final List<GeoPoint> pathPoints;
     private final int exploredNodeCount;
     private final boolean searchLimitReached;
+    private final List<String> terminalNodeIds;
+    private final double nearestBoundaryDistanceMeters;
 
     public AlternativePathResult(Status status,
                                  String branchDirection,
@@ -124,6 +127,52 @@ public class AlternativePathResult {
         this.pathPoints = pathPoints == null ? Collections.emptyList() : new ArrayList<>(pathPoints);
         this.exploredNodeCount = exploredNodeCount;
         this.searchLimitReached = searchLimitReached;
+        this.terminalNodeIds = Collections.emptyList();
+        this.nearestBoundaryDistanceMeters = Double.NaN;
+    }
+
+    public AlternativePathResult(Status status,
+                                 String branchDirection,
+                                 boolean reachesDestination,
+                                 boolean reconnectsToSavedRoute,
+                                 double reconnectProgressMeters,
+                                 double totalDistanceMeters,
+                                 double savedRemainingDistanceMeters,
+                                 double extraDistanceMeters,
+                                 double estimatedMinutes,
+                                 double extraMinutes,
+                                 double confidence,
+                                 String reason,
+                                 int graphNodeCount,
+                                 String startNodeId,
+                                 String destinationNodeId,
+                                 String reconnectNodeId,
+                                 List<GeoPoint> pathPoints,
+                                 int exploredNodeCount,
+                                 boolean searchLimitReached,
+                                 List<String> terminalNodeIds,
+                                 double nearestBoundaryDistanceMeters) {
+        this.status = status;
+        this.branchDirection = branchDirection;
+        this.reachesDestination = reachesDestination;
+        this.reconnectsToSavedRoute = reconnectsToSavedRoute;
+        this.reconnectProgressMeters = reconnectProgressMeters;
+        this.totalDistanceMeters = totalDistanceMeters;
+        this.savedRemainingDistanceMeters = savedRemainingDistanceMeters;
+        this.extraDistanceMeters = extraDistanceMeters;
+        this.estimatedMinutes = estimatedMinutes;
+        this.extraMinutes = extraMinutes;
+        this.confidence = confidence;
+        this.reason = reason;
+        this.graphNodeCount = graphNodeCount;
+        this.startNodeId = startNodeId;
+        this.destinationNodeId = destinationNodeId;
+        this.reconnectNodeId = reconnectNodeId;
+        this.pathPoints = pathPoints == null ? Collections.emptyList() : new ArrayList<>(pathPoints);
+        this.exploredNodeCount = exploredNodeCount;
+        this.searchLimitReached = searchLimitReached;
+        this.terminalNodeIds = terminalNodeIds == null ? Collections.emptyList() : new ArrayList<>(terminalNodeIds);
+        this.nearestBoundaryDistanceMeters = nearestBoundaryDistanceMeters;
     }
 
     public Status getStatus() { return status; }
@@ -145,4 +194,6 @@ public class AlternativePathResult {
     public List<GeoPoint> getPathPoints() { return new ArrayList<>(pathPoints); }
     public int getExploredNodeCount() { return exploredNodeCount; }
     public boolean isSearchLimitReached() { return searchLimitReached; }
+    public List<String> getTerminalNodeIds() { return new ArrayList<>(terminalNodeIds); }
+    public double getNearestBoundaryDistanceMeters() { return nearestBoundaryDistanceMeters; }
 }

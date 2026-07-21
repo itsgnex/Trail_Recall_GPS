@@ -5,7 +5,6 @@ import android.content.Context;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 
-import org.osmdroid.util.BoundingBox;
 import org.osmdroid.util.GeoPoint;
 
 import java.io.BufferedReader;
@@ -26,6 +25,7 @@ import java.util.concurrent.Future;
 import java.util.function.Consumer;
 
 import nisargpatel.deadreckoning.model.DecisionPoint;
+import nisargpatel.deadreckoning.model.RouteBoundingBox;
 import nisargpatel.deadreckoning.model.Trip;
 
 public class OsmCacheManager {
@@ -34,6 +34,7 @@ public class OsmCacheManager {
     private static final String OVERPASS_URL = "https://overpass-api.de/api/interpreter";
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 25_000;
+    private static final double DEFAULT_EXPANSION_METERS = 750.0;
 
     private final Context context;
     private final Gson gson = new GsonBuilder().create();
@@ -99,10 +100,38 @@ public class OsmCacheManager {
             return cached != null ? cached : new OsmSnapshot(CACHE_VERSION, null, new ArrayList<>());
         }
 
+        RouteBoundingBox bounds = routeBoundingBox(route, 0.001, 0.001);
         OsmSnapshot snapshot = rebuildFromRaw(cacheKey, route, rawJson, statusCallback);
         if (snapshot == null) {
             snapshot = new OsmSnapshot(CACHE_VERSION, rawJson, new ArrayList<>());
         }
+        snapshot.bounds = bounds;
+        snapshot.fetchTimestamp = System.currentTimeMillis();
+        snapshot.expansionLevel = 0;
+        writeCache(cacheKey, snapshot);
+        return snapshot;
+    }
+
+    public OsmSnapshot loadExpandedSnapshot(String cacheKey,
+                                            List<GeoPoint> route,
+                                            GeoPoint focusPoint,
+                                            int expansionLevel,
+                                            Consumer<String> statusCallback) {
+        if (route == null || route.size() < 2 || expansionLevel < 1) {
+            return null;
+        }
+        RouteBoundingBox bounds = expandedBoundingBox(route, focusPoint, expansionLevel);
+        String rawJson = fetchOverpass(bounds, statusCallback);
+        if (rawJson == null || rawJson.isEmpty()) {
+            return null;
+        }
+        OsmSnapshot snapshot = rebuildFromRaw(cacheKey, route, rawJson, statusCallback);
+        if (snapshot == null) {
+            snapshot = new OsmSnapshot(CACHE_VERSION, rawJson, new ArrayList<>());
+        }
+        snapshot.bounds = bounds;
+        snapshot.fetchTimestamp = System.currentTimeMillis();
+        snapshot.expansionLevel = expansionLevel;
         writeCache(cacheKey, snapshot);
         return snapshot;
     }
@@ -122,10 +151,17 @@ public class OsmCacheManager {
         if (route == null || route.isEmpty()) {
             return null;
         }
-        BoundingBox box = buildBoundingBox(route);
+        RouteBoundingBox routeBounds = routeBoundingBox(route, 0.001, 0.001);
+        return fetchOverpass(routeBounds, statusCallback);
+    }
+
+    private String fetchOverpass(RouteBoundingBox box, Consumer<String> statusCallback) {
+        if (box == null) {
+            return null;
+        }
         String query = String.format(Locale.US,
                 "[out:json][timeout:25];(way[\"highway\"~\"^(footway|path|pedestrian|steps|track|living_street|residential|service)$\"][\"area\"!=\"yes\"][\"access\"!=\"private\"][\"access\"!=\"no\"][\"foot\"!=\"no\"][\"foot\"!=\"private\"](%.6f,%.6f,%.6f,%.6f););out body;>;out skel qt;",
-                box.getLatSouth(), box.getLonWest(), box.getLatNorth(), box.getLonEast());
+                box.getSouth(), box.getWest(), box.getNorth(), box.getEast());
 
         for (int attempt = 0; attempt < 3; attempt++) {
             try {
@@ -168,7 +204,33 @@ public class OsmCacheManager {
         return null;
     }
 
-    private BoundingBox buildBoundingBox(List<GeoPoint> route) {
+    public static RouteBoundingBox buildCacheBounds(List<GeoPoint> route) {
+        return routeBoundingBox(route, 0.001, 0.001);
+    }
+
+    private static RouteBoundingBox expandedBoundingBox(List<GeoPoint> route, GeoPoint focusPoint, int expansionLevel) {
+        RouteBoundingBox base = routeBoundingBox(route, 0, 0);
+        if (base == null) {
+            return null;
+        }
+        if (focusPoint != null) {
+            base.setNorth(Math.max(base.getNorth(), focusPoint.getLatitude()));
+            base.setSouth(Math.min(base.getSouth(), focusPoint.getLatitude()));
+            base.setEast(Math.max(base.getEast(), focusPoint.getLongitude()));
+            base.setWest(Math.min(base.getWest(), focusPoint.getLongitude()));
+        }
+        double meters = DEFAULT_EXPANSION_METERS * Math.max(1, expansionLevel);
+        double midLat = (base.getNorth() + base.getSouth()) / 2.0;
+        double latPad = meters / 111_320.0;
+        double lonPad = meters / (111_320.0 * Math.max(0.2, Math.cos(Math.toRadians(midLat))));
+        return new RouteBoundingBox(base.getNorth() + latPad, base.getEast() + lonPad,
+                base.getSouth() - latPad, base.getWest() - lonPad);
+    }
+
+    private static RouteBoundingBox routeBoundingBox(List<GeoPoint> route, double paddingLat, double paddingLon) {
+        if (route == null || route.isEmpty()) {
+            return null;
+        }
         double north = -90.0;
         double south = 90.0;
         double east = -180.0;
@@ -182,9 +244,7 @@ public class OsmCacheManager {
             east = Math.max(east, point.getLongitude());
             west = Math.min(west, point.getLongitude());
         }
-        double paddingLat = 0.001;
-        double paddingLon = 0.001;
-        return new BoundingBox(north + paddingLat, east + paddingLon, south - paddingLat, west - paddingLon);
+        return new RouteBoundingBox(north + paddingLat, east + paddingLon, south - paddingLat, west - paddingLon);
     }
 
     private File cacheFile(String cacheKey) {
@@ -226,6 +286,9 @@ public class OsmCacheManager {
         public int cacheVersion;
         public String rawJson;
         public List<DecisionPoint> decisionPoints;
+        public RouteBoundingBox bounds;
+        public long fetchTimestamp;
+        public int expansionLevel;
 
         public OsmSnapshot() {
         }

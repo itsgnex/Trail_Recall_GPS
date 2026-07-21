@@ -112,6 +112,9 @@ public class DeveloperRouteStorage {
         copy.setOsmCacheStatus(original.getOsmCacheStatus());
         copy.setDecisionPoints(new ArrayList<>(original.getDecisionPoints() != null ? original.getDecisionPoints() : new ArrayList<>()));
         copy.setOsmRawJson(original.getOsmRawJson());
+        copy.setOsmCacheBounds(original.getOsmCacheBounds());
+        copy.setOsmFetchTimestamp(original.getOsmFetchTimestamp());
+        copy.setOsmCacheExpansionLevel(original.getOsmCacheExpansionLevel());
         saveRoute(copy);
         return copy;
     }

@@ -9,6 +9,7 @@ import java.util.List;
 import nisargpatel.deadreckoning.model.Branch;
 import nisargpatel.deadreckoning.model.DecisionPoint;
 import nisargpatel.deadreckoning.model.JunctionType;
+import nisargpatel.deadreckoning.model.RouteBoundingBox;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -294,6 +295,72 @@ public class AlternativePathEvaluatorTest {
 
         assertEquals(AlternativePathResult.Status.NO_ROUTE_WITHIN_LIMIT, result.getStatus());
         assertTrue(result.isSearchLimitReached());
+    }
+
+    @Test
+    public void alternateEndingNearCacheBoundaryNeedsMoreMapCoverage() {
+        List<GeoPoint> route = route(point(-0.001, 0), point(0, 0), point(0, -0.001));
+        DecisionPoint junction = junction(branch("2", 270, Branch.RelativeDirection.LEFT),
+                branch("3", 90, Branch.RelativeDirection.RIGHT),
+                branch("0", 180, Branch.RelativeDirection.UTURN));
+
+        AlternativePathResult result = evaluator.evaluate(junction, branch("3", 90, Branch.RelativeDirection.RIGHT),
+                route.get(route.size() - 1), route, graphWithNodes(
+                        "0,-0.001000,0.000000", "1,0.000000,0.000000", "2,0.000000,-0.001000",
+                        "3,0.000000,0.001000", "4,0.000000,0.001200", "0,1,2;1,3,4"),
+                junction.getDistanceAlongRouteMeters(), NavigationMode.OUTBOUND,
+                new RouteBoundingBox(0.001, 0.00125, -0.001, -0.00125));
+
+        assertEquals(AlternativePathResult.Status.INSUFFICIENT_MAP_COVERAGE, result.getStatus());
+        assertEquals("Alternate search reached the edge of the downloaded map area.", result.getReason());
+        assertTrue(result.getTerminalNodeIds().contains("4"));
+        assertTrue(result.getNearestBoundaryDistanceMeters() <= AlternativePathEvaluator.CACHE_BOUNDARY_MARGIN_METERS);
+    }
+
+    @Test
+    public void alternateEndingAwayFromCacheBoundaryStaysConfirmedDeadEnd() {
+        List<GeoPoint> route = route(point(-0.001, 0), point(0, 0), point(0, -0.001));
+        DecisionPoint junction = junction(branch("2", 270, Branch.RelativeDirection.LEFT),
+                branch("3", 90, Branch.RelativeDirection.RIGHT),
+                branch("0", 180, Branch.RelativeDirection.UTURN));
+
+        AlternativePathResult result = evaluator.evaluate(junction, branch("3", 90, Branch.RelativeDirection.RIGHT),
+                route.get(route.size() - 1), route, graphWithNodes(
+                        "0,-0.001000,0.000000", "1,0.000000,0.000000", "2,0.000000,-0.001000",
+                        "3,0.000000,0.001000", "4,0.000000,0.001200", "0,1,2;1,3,4"),
+                junction.getDistanceAlongRouteMeters(), NavigationMode.OUTBOUND,
+                new RouteBoundingBox(0.01, 0.01, -0.01, -0.01));
+
+        assertEquals(AlternativePathResult.Status.CONFIRMED_DEAD_END, result.getStatus());
+        assertTrue(result.getNearestBoundaryDistanceMeters() > AlternativePathEvaluator.CACHE_BOUNDARY_MARGIN_METERS);
+    }
+
+    @Test
+    public void expandedGraphCanResolvePreviousCacheBoundaryMiss() {
+        List<GeoPoint> route = route(point(-0.001, 0), point(0, 0), point(0, -0.001));
+        DecisionPoint junction = junction(branch("2", 270, Branch.RelativeDirection.LEFT),
+                branch("3", 90, Branch.RelativeDirection.RIGHT),
+                branch("0", 180, Branch.RelativeDirection.UTURN));
+        String truncatedGraph = graphWithNodes(
+                "0,-0.001000,0.000000", "1,0.000000,0.000000", "2,0.000000,-0.001000",
+                "3,0.000000,0.001000", "4,0.000000,0.001200", "0,1,2;1,3,4");
+        String expandedGraph = graphWithNodes(
+                "0,-0.001000,0.000000", "1,0.000000,0.000000", "2,0.000000,-0.001000",
+                "3,0.000000,0.001000", "4,0.000000,0.001200", "5,0.000000,-0.000500",
+                "0,1,2;1,3,4,5,2");
+
+        AlternativePathResult first = evaluator.evaluate(junction, branch("3", 90, Branch.RelativeDirection.RIGHT),
+                route.get(route.size() - 1), route, truncatedGraph,
+                junction.getDistanceAlongRouteMeters(), NavigationMode.OUTBOUND,
+                new RouteBoundingBox(0.001, 0.00125, -0.001, -0.00125));
+        AlternativePathResult expanded = evaluator.evaluate(junction, branch("3", 90, Branch.RelativeDirection.RIGHT),
+                route.get(route.size() - 1), route, expandedGraph,
+                junction.getDistanceAlongRouteMeters(), NavigationMode.OUTBOUND,
+                new RouteBoundingBox(0.01, 0.01, -0.01, -0.01));
+
+        assertEquals(AlternativePathResult.Status.INSUFFICIENT_MAP_COVERAGE, first.getStatus());
+        assertTrue(expanded.isReachesDestination());
+        assertTrue(expanded.getPathPoints().size() > 2);
     }
 
     @Test

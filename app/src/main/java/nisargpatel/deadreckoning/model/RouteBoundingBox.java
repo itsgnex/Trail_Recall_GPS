@@ -20,15 +20,31 @@ public class RouteBoundingBox {
         return north;
     }
 
+    public void setNorth(double north) {
+        this.north = north;
+    }
+
     public double getEast() {
         return east;
+    }
+
+    public void setEast(double east) {
+        this.east = east;
     }
 
     public double getSouth() {
         return south;
     }
 
+    public void setSouth(double south) {
+        this.south = south;
+    }
+
     public double getWest() {
         return west;
+    }
+
+    public void setWest(double west) {
+        this.west = west;
     }
 }

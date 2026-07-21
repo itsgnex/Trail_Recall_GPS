@@ -26,6 +26,9 @@ public class DeveloperRoute {
     private String osmCacheStatus = "Not processed";
     private List<DecisionPoint> decisionPoints = new ArrayList<>();
     private String osmRawJson;
+    private RouteBoundingBox osmCacheBounds;
+    private long osmFetchTimestamp;
+    private int osmCacheExpansionLevel;
 
     public String getId() {
         return id;
@@ -159,6 +162,33 @@ public class DeveloperRoute {
 
     public void setOsmRawJson(String osmRawJson) {
         this.osmRawJson = osmRawJson;
+        touch();
+    }
+
+    public RouteBoundingBox getOsmCacheBounds() {
+        return osmCacheBounds;
+    }
+
+    public void setOsmCacheBounds(RouteBoundingBox osmCacheBounds) {
+        this.osmCacheBounds = osmCacheBounds;
+        touch();
+    }
+
+    public long getOsmFetchTimestamp() {
+        return osmFetchTimestamp;
+    }
+
+    public void setOsmFetchTimestamp(long osmFetchTimestamp) {
+        this.osmFetchTimestamp = osmFetchTimestamp;
+        touch();
+    }
+
+    public int getOsmCacheExpansionLevel() {
+        return osmCacheExpansionLevel;
+    }
+
+    public void setOsmCacheExpansionLevel(int osmCacheExpansionLevel) {
+        this.osmCacheExpansionLevel = osmCacheExpansionLevel;
         touch();
     }
 

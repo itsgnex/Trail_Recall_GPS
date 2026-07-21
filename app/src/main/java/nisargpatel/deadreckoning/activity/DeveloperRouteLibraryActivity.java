@@ -201,6 +201,9 @@ public class DeveloperRouteLibraryActivity extends ListActivity {
                         route.setOsmCacheStatus("Ready for simulation");
                         route.setOsmRawJson(snapshot.rawJson);
                         route.setDecisionPoints(snapshot.decisionPoints);
+                        route.setOsmCacheBounds(snapshot.bounds);
+                        route.setOsmFetchTimestamp(snapshot.fetchTimestamp);
+                        route.setOsmCacheExpansionLevel(snapshot.expansionLevel);
                     } else {
                         route.setOsmCacheStatus("OSM unavailable, route still saved");
                     }

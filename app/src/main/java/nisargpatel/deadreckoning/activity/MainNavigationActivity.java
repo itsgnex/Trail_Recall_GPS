@@ -59,6 +59,8 @@ import nisargpatel.deadreckoning.ReturnGuidancePhrases;
 import nisargpatel.deadreckoning.ReturnGuidancePhrases.Direction;
 import nisargpatel.deadreckoning.model.Branch;
 import nisargpatel.deadreckoning.model.DecisionPoint;
+import nisargpatel.deadreckoning.model.DeveloperRoute;
+import nisargpatel.deadreckoning.model.RouteBoundingBox;
 import nisargpatel.deadreckoning.model.RouteStatus;
 import nisargpatel.deadreckoning.model.Trip;
 import nisargpatel.deadreckoning.navigation.AlternativePathEvaluator;
@@ -173,6 +175,12 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private String simulationRouteId = null;
     private String activeRouteId = "active-route";
     private String activeOsmRawJson = null;
+    private RouteBoundingBox activeOsmCacheBounds = null;
+    private int activeOsmExpansionLevel = 0;
+    private int alternateExpansionAttemptCount = 0;
+    private int alternateGraphNodesBeforeExpansion = 0;
+    private int alternateGraphNodesAfterExpansion = 0;
+    private String latestExpandedFetchResult = "--";
     private Trip viewingTrip = null;
     private Trip latestSavedTrip = null;
     private TripStorage tripStorage;
@@ -905,6 +913,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         tripState = TripState.OUTBOUND_TRAVELLING;
         activeRouteId = route.getId();
         activeOsmRawJson = route.getOsmRawJson();
+        activeOsmCacheBounds = route.getOsmCacheBounds() != null
+                ? route.getOsmCacheBounds()
+                : OsmCacheManager.buildCacheBounds(pathPoints);
+        activeOsmExpansionLevel = route.getOsmCacheExpansionLevel();
         currentPosition = pathPoints.get(0);
         startPosition = pathPoints.get(0);
         updatePathOnMap();
@@ -1177,6 +1189,8 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             }
             runOnUiThread(() -> {
                 activeOsmRawJson = snapshot.rawJson;
+                activeOsmCacheBounds = snapshot.bounds != null ? snapshot.bounds : OsmCacheManager.buildCacheBounds(route);
+                activeOsmExpansionLevel = snapshot.expansionLevel;
                 activeDecisionPoints = snapshot.decisionPoints != null ? new ArrayList<>(snapshot.decisionPoints) : new ArrayList<>();
                 if (isSimulationMode && navigationMode() == NavigationMode.OUTBOUND) {
                     outboundDecisionPoints = new ArrayList<>(activeDecisionPoints);
@@ -1411,19 +1425,103 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 passId,
                 options != null ? options.getSavedDirection() : "--",
                 options != null ? options.getAlternateDirection() : alternativePathEvaluator.branchLabel(branch));
+        alternateExpansionAttemptCount = 0;
+        latestExpandedFetchResult = "--";
 
         alternatePathExecutor.execute(() -> {
-            AlternativePathResult result = alternativePathEvaluator.evaluate(junction, branch, target, route, rawJson, progress, mode);
+            AlternativePathResult result = alternativePathEvaluator.evaluate(junction, branch, target, route, rawJson, progress, mode, activeOsmCacheBounds);
             mainHandler.post(() -> {
                 if (generation != alternateSearchGeneration || !passId.equals(currentAlternatePassId)
                         || alternateOfferStates.get(passId) == AlternativeOfferState.PASSED) {
                     latestAlternateDiagnostics = diagnosticsForAlternate(passId, branch, result, "stale result ignored");
                     return;
                 }
+                if (result.getStatus() == AlternativePathResult.Status.INSUFFICIENT_MAP_COVERAGE) {
+                    startExpandedAlternateSearch(generation, passId, junction, branch, target, route, progress, mode, cacheKey, result);
+                    return;
+                }
                 alternatePathCache.put(cacheKey, result);
                 showAlternateResult(passId, result);
             });
         });
+    }
+
+    private void startExpandedAlternateSearch(int generation,
+                                              String passId,
+                                              DecisionPoint junction,
+                                              Branch branch,
+                                              GeoPoint target,
+                                              List<GeoPoint> route,
+                                              double progress,
+                                              NavigationMode mode,
+                                              String cacheKey,
+                                              AlternativePathResult initialResult) {
+        alternateGraphNodesBeforeExpansion = initialResult.getGraphNodeCount();
+        if (textAlternateResult != null) {
+            textAlternateResult.setText("Checking a larger map area...");
+            textAlternateResult.setVisibility(View.VISIBLE);
+        }
+        latestExpandedFetchResult = "started";
+        latestAlternateDiagnostics = diagnosticsForAlternate(passId, branch, initialResult,
+                "More map data is needed to check the alternate path.");
+
+        alternatePathExecutor.execute(() -> {
+            AlternativePathResult result = initialResult;
+            OsmSnapshot expanded = null;
+            for (int attempt = 1; attempt <= 2 && result.getStatus() == AlternativePathResult.Status.INSUFFICIENT_MAP_COVERAGE; attempt++) {
+                alternateExpansionAttemptCount = attempt;
+                expanded = osmCacheManager != null
+                        ? osmCacheManager.loadExpandedSnapshot(activeRouteId + "-expanded-" + attempt,
+                        route,
+                        junction != null ? new GeoPoint(junction.getLatitude(), junction.getLongitude()) : null,
+                        Math.max(activeOsmExpansionLevel + 1, attempt),
+                        null)
+                        : null;
+                if (expanded == null || expanded.rawJson == null || expanded.rawJson.isEmpty()) {
+                    latestExpandedFetchResult = "offline or unavailable";
+                    break;
+                }
+                result = alternativePathEvaluator.evaluate(junction, branch, target, route, expanded.rawJson,
+                        progress, mode, expanded.bounds);
+                alternateGraphNodesAfterExpansion = result.getGraphNodeCount();
+                latestExpandedFetchResult = result.getStatus().name();
+                if (result.getStatus() != AlternativePathResult.Status.INSUFFICIENT_MAP_COVERAGE) {
+                    persistExpandedRouteCache(expanded);
+                }
+            }
+            AlternativePathResult finalResult = result;
+            mainHandler.post(() -> {
+                if (generation != alternateSearchGeneration || !passId.equals(currentAlternatePassId)
+                        || alternateOfferStates.get(passId) == AlternativeOfferState.PASSED) {
+                    latestAlternateDiagnostics = diagnosticsForAlternate(passId, branch, finalResult, "stale expanded result ignored");
+                    return;
+                }
+                if (finalResult.getStatus() != AlternativePathResult.Status.INSUFFICIENT_MAP_COVERAGE) {
+                    alternatePathCache.put(cacheKey, finalResult);
+                }
+                showAlternateResult(passId, finalResult);
+            });
+        });
+    }
+
+    private void persistExpandedRouteCache(OsmSnapshot snapshot) {
+        if (snapshot == null || activeRouteId == null || activeRouteId.isEmpty()) {
+            return;
+        }
+        DeveloperRouteStorage storage = new DeveloperRouteStorage(this);
+        DeveloperRoute route = storage.getRoute(activeRouteId);
+        if (route == null) {
+            return;
+        }
+        route.setOsmRawJson(snapshot.rawJson);
+        route.setOsmCacheBounds(snapshot.bounds);
+        route.setOsmFetchTimestamp(snapshot.fetchTimestamp);
+        route.setOsmCacheExpansionLevel(snapshot.expansionLevel);
+        route.setOsmCacheStatus("Ready for simulation");
+        storage.saveRoute(route);
+        activeOsmRawJson = snapshot.rawJson;
+        activeOsmCacheBounds = snapshot.bounds;
+        activeOsmExpansionLevel = snapshot.expansionLevel;
     }
 
     private void showAlternateResult(String passId, AlternativePathResult result) {
@@ -1537,6 +1635,12 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             return String.format(Locale.US,
                     "I cannot confirm where the %s path goes because the available map data is incomplete.", branch);
         }
+        if (result.getStatus() == AlternativePathResult.Status.INSUFFICIENT_MAP_COVERAGE) {
+            if ("offline or unavailable".equals(latestExpandedFetchResult)) {
+                return "A larger map area is needed, but the device is offline.";
+            }
+            return "I cannot confirm the complete route because the available map data is incomplete.";
+        }
         return String.format(Locale.US,
                 "I cannot confirm where the %s path goes. Stay on the saved route.",
                 branch);
@@ -1597,13 +1701,13 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 activeRouteId,
                 passId(junction),
                 branch != null ? branch.getNodeId() : "none",
-                navigationMode());
+                navigationMode() + ":osm" + activeOsmExpansionLevel);
     }
 
     private String diagnosticsForAlternate(String passId, Branch branch, AlternativePathResult result, String reason) {
         ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
         return String.format(Locale.US,
-                "Alternate path\nJunction pass ID: %s\nNavigation mode: %s\nTarget: START\nSaved branch ID: %s\nAlternate branch ID: %s\nIncoming bearing: %s\nSaved outgoing bearing: %s\nSigned angle: %s\nSaved direction: %s\nAlternate direction: %s\nUI recommendation: %s\nVoice recommendation: %s\nSelected alternate branch: %s\nForced first edge: %s -> %s\nPath search started: yes\nGraph node count: %d\nExplored node count: %d\nStart node: %s\nTarget node: %s\nReconnect node: %s\nSaved remaining distance: %s\nAlternate route distance: %s\nExtra distance: %s\nAlternate total minutes: %s\nExtra minutes: %s\nSearch limit reached: %s\nFinal result status: %s\nFailure reason: %s",
+                "Alternate path\nJunction pass ID: %s\nNavigation mode: %s\nTarget: START\nSaved branch ID: %s\nAlternate branch ID: %s\nIncoming bearing: %s\nSaved outgoing bearing: %s\nSigned angle: %s\nSaved direction: %s\nAlternate direction: %s\nUI recommendation: %s\nVoice recommendation: %s\nSelected alternate branch: %s\nForced first edge: %s -> %s\nPath search started: yes\nOriginal cache bounds: %s\nExpansion level: %d\nExpansion attempt count: %d\nExpanded fetch result: %s\nGraph nodes before expansion: %d\nGraph nodes after expansion: %d\nGraph node count: %d\nExplored node count: %d\nTerminal node IDs: %s\nNearest boundary distance: %s\nCache-boundary detected: %s\nStart node: %s\nTarget node: %s\nReconnect node: %s\nSaved remaining distance: %s\nAlternate route distance: %s\nExtra distance: %s\nAlternate total minutes: %s\nExtra minutes: %s\nSearch limit reached: %s\nFinal result status: %s\nFailure reason: %s",
                 passId,
                 navigationMode(),
                 options != null ? options.getSavedBranchId() : "--",
@@ -1618,8 +1722,17 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 branch != null ? alternativePathEvaluator.branchLabel(branch) : result.getBranchDirection(),
                 result.getStartNodeId(),
                 branch != null ? branch.getNodeId() : "--",
+                formatBounds(activeOsmCacheBounds),
+                activeOsmExpansionLevel,
+                alternateExpansionAttemptCount,
+                latestExpandedFetchResult,
+                alternateGraphNodesBeforeExpansion,
+                alternateGraphNodesAfterExpansion,
                 result.getGraphNodeCount(),
                 result.getExploredNodeCount(),
+                result.getTerminalNodeIds().isEmpty() ? "--" : result.getTerminalNodeIds(),
+                Double.isNaN(result.getNearestBoundaryDistanceMeters()) ? "--" : String.format(Locale.US, "%.1f m", result.getNearestBoundaryDistanceMeters()),
+                result.getStatus() == AlternativePathResult.Status.INSUFFICIENT_MAP_COVERAGE ? "yes" : "no",
                 result.getStartNodeId(),
                 result.getDestinationNodeId(),
                 result.getReconnectNodeId() != null ? result.getReconnectNodeId() : "--",
@@ -1631,6 +1744,14 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 result.isSearchLimitReached() ? "yes" : "no",
                 result.getStatus(),
                 reason != null ? reason : "--");
+    }
+
+    private String formatBounds(RouteBoundingBox bounds) {
+        if (bounds == null) {
+            return "--";
+        }
+        return String.format(Locale.US, "N %.6f S %.6f E %.6f W %.6f",
+                bounds.getNorth(), bounds.getSouth(), bounds.getEast(), bounds.getWest());
     }
 
     private String formatMeters(double meters) {
