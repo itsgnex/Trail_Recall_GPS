@@ -24,6 +24,9 @@ public class Trip {
     private double endLongitude;
     private List<GeoPoint> pathPoints;
     private List<Long> pathTimestamps;
+    private List<Float> pathAccuracies;
+    private List<Double> pathHeadings;
+    private List<String> pathSources;
     private List<TurnEvent> turnEvents;
     private List<DecisionPoint> decisionPoints;
     private int osmCacheVersion;
@@ -34,6 +37,9 @@ public class Trip {
         this.id = UUID.randomUUID().toString();
         this.pathPoints = new ArrayList<>();
         this.pathTimestamps = new ArrayList<>();
+        this.pathAccuracies = new ArrayList<>();
+        this.pathHeadings = new ArrayList<>();
+        this.pathSources = new ArrayList<>();
         this.turnEvents = new ArrayList<>();
         this.decisionPoints = new ArrayList<>();
         this.startTime = System.currentTimeMillis();
@@ -47,15 +53,26 @@ public class Trip {
     private void ensureListsInitialized() {
         if (pathPoints == null) pathPoints = new ArrayList<>();
         if (pathTimestamps == null) pathTimestamps = new ArrayList<>();
+        if (pathAccuracies == null) pathAccuracies = new ArrayList<>();
+        if (pathHeadings == null) pathHeadings = new ArrayList<>();
+        if (pathSources == null) pathSources = new ArrayList<>();
         if (turnEvents == null) turnEvents = new ArrayList<>();
         if (decisionPoints == null) decisionPoints = new ArrayList<>();
     }
     
     public void addPoint(GeoPoint point) {
+        addPoint(point, System.currentTimeMillis(), null, null, null);
+    }
+
+    public void addPoint(GeoPoint point, long timestampMillis, Float accuracyMeters,
+                         Double headingDegrees, String source) {
         ensureListsInitialized();
         if (point != null) {
             pathPoints.add(point);
-            pathTimestamps.add(System.currentTimeMillis());
+            pathTimestamps.add(timestampMillis);
+            pathAccuracies.add(accuracyMeters);
+            pathHeadings.add(headingDegrees);
+            pathSources.add(source);
         }
     }
     
@@ -140,14 +157,20 @@ public class Trip {
             startLatitude, startLongitude, endLatitude, endLongitude));
         
         sb.append("\nPath Points\n");
-        sb.append("Latitude,Longitude,Altitude,Time\n");
+        sb.append("Latitude,Longitude,Altitude,Time,Accuracy (m),Heading (deg),Source\n");
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US);
         for (int i = 0; i < pathPoints.size(); i++) {
             GeoPoint point = pathPoints.get(i);
             long time = getTimestampForPoint(i);
             double altitude = !Double.isNaN(point.getAltitude()) ? point.getAltitude() : 0;
-            sb.append(String.format(Locale.US, "%.6f,%.6f,%.2f,%s\n", 
-                point.getLatitude(), point.getLongitude(), altitude, sdf.format(new Date(time))));
+            Float accuracy = i < pathAccuracies.size() ? pathAccuracies.get(i) : null;
+            Double heading = i < pathHeadings.size() ? pathHeadings.get(i) : null;
+            String source = i < pathSources.size() && pathSources.get(i) != null ? pathSources.get(i) : "";
+            sb.append(String.format(Locale.US, "%.6f,%.6f,%.2f,%s,%s,%s,%s\n",
+                point.getLatitude(), point.getLongitude(), altitude, sdf.format(new Date(time)),
+                accuracy != null ? String.format(Locale.US, "%.1f", accuracy) : "",
+                heading != null ? String.format(Locale.US, "%.1f", heading) : "",
+                source));
         }
         
         sb.append("\nTurn Events\n");
@@ -249,6 +272,42 @@ public class Trip {
         return pathPoints; 
     }
     public void setPathPoints(List<GeoPoint> pathPoints) { this.pathPoints = pathPoints; }
+
+    public List<Long> getPathTimestamps() {
+        ensureListsInitialized();
+        return pathTimestamps;
+    }
+
+    public void setPathTimestamps(List<Long> pathTimestamps) {
+        this.pathTimestamps = pathTimestamps;
+    }
+
+    public List<Float> getPathAccuracies() {
+        ensureListsInitialized();
+        return pathAccuracies;
+    }
+
+    public void setPathAccuracies(List<Float> pathAccuracies) {
+        this.pathAccuracies = pathAccuracies;
+    }
+
+    public List<Double> getPathHeadings() {
+        ensureListsInitialized();
+        return pathHeadings;
+    }
+
+    public void setPathHeadings(List<Double> pathHeadings) {
+        this.pathHeadings = pathHeadings;
+    }
+
+    public List<String> getPathSources() {
+        ensureListsInitialized();
+        return pathSources;
+    }
+
+    public void setPathSources(List<String> pathSources) {
+        this.pathSources = pathSources;
+    }
 
     /** Valid recorded path points only (no start/end chord fallback). */
     public List<GeoPoint> getRoutePoints() {

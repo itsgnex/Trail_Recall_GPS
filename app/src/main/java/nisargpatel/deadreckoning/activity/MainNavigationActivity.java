@@ -2,6 +2,7 @@ package nisargpatel.deadreckoning.activity;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -15,6 +16,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.ImageView;
@@ -67,6 +69,7 @@ import nisargpatel.deadreckoning.model.RouteStatus;
 import nisargpatel.deadreckoning.model.Trip;
 import nisargpatel.deadreckoning.navigation.AlternativePathEvaluator;
 import nisargpatel.deadreckoning.navigation.AlternativePathResult;
+import nisargpatel.deadreckoning.navigation.DecisionPanelState;
 import nisargpatel.deadreckoning.navigation.GuidanceResult;
 import nisargpatel.deadreckoning.navigation.LocationProvider;
 import nisargpatel.deadreckoning.navigation.NavigationEngine;
@@ -74,9 +77,11 @@ import nisargpatel.deadreckoning.navigation.NavigationLocation;
 import nisargpatel.deadreckoning.navigation.NavigationMode;
 import nisargpatel.deadreckoning.navigation.NavigationState;
 import nisargpatel.deadreckoning.navigation.RealGpsLocationProvider;
+import nisargpatel.deadreckoning.navigation.ReturnDecisionTracker;
 import nisargpatel.deadreckoning.navigation.ReturnDecisionOptions;
 import nisargpatel.deadreckoning.navigation.RouteContextExtractor;
 import nisargpatel.deadreckoning.navigation.SimulationLocationProvider;
+import nisargpatel.deadreckoning.navigation.StraightGuidanceTracker;
 import nisargpatel.deadreckoning.navigation.TripState;
 import nisargpatel.deadreckoning.sensor.DeadReckoningEngine;
 import nisargpatel.deadreckoning.sensor.PreciseHeadingEstimator;
@@ -95,6 +100,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private static final int LOCATION_PERMISSION_REQUEST = 1001;
     private static final String VOICE_TAG = "JunctionVoiceDebug";
     private static final long SIMULATION_SPEECH_PAUSE_MS = 1200L;
+    private static final double STRAIGHT_GUIDANCE_INTERVAL_METRES = 5.0;
+    private static final String STATE_DECISION_PASS_ID = "decision_pass_id";
+    private static final String STATE_DECISION_MINIMIZED = "decision_minimized";
+    private static final String STATE_DECISION_SELECTED_BRANCH = "decision_selected_branch";
 
     private enum AlternativeOfferState {
         NOT_OFFERED,
@@ -140,6 +149,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private TextView textRouteDirection;
     private TextView textAlternatePrompt;
     private TextView textAlternateResult;
+    private TextView textAlternateCompactDetails;
     private TextView textResearchBanner;
     private Button buttonStartStop;
     private Button buttonPause;
@@ -150,14 +160,22 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private Button buttonAlternateSecondary;
     private Button buttonAlternateRepeat;
     private Button buttonAlternateNotNow;
+    private Button buttonAlternateMinimize;
+    private Button buttonAlternateExpand;
     private CheckBox checkPauseForSpeech;
     private View layoutAlternatePath;
     private View layoutAlternateButtons;
+    private View layoutAlternateCompact;
+    private View layoutAlternateExpanded;
     private FloatingActionButton buttonCenterMap;
     private ImageView imageDirectionArrow;
     private MaterialCardView cardDirection;
 
     private List<GeoPoint> pathPoints = new ArrayList<>();
+    private final List<Long> pathTimestamps = new ArrayList<>();
+    private final List<Float> pathAccuracies = new ArrayList<>();
+    private final List<Double> pathHeadings = new ArrayList<>();
+    private final List<String> pathSources = new ArrayList<>();
     private List<GeoPoint> activeReturnRoute = new ArrayList<>();
     private List<GeoPoint> simulationTravelRoute = new ArrayList<>();
     private List<DecisionPoint> activeDecisionPoints = new ArrayList<>();
@@ -195,6 +213,8 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private int initialReturnRouteIndex = -1;
     private boolean hasAnnouncedArrival = false;
     private boolean hasSpokenInitialFacing = false;
+    private boolean wasOffRoute = false;
+    private final StraightGuidanceTracker straightGuidanceTracker = new StraightGuidanceTracker(STRAIGHT_GUIDANCE_INTERVAL_METRES);
     private long lastTtsDelayMillis = -1L;
     private String latestDiagnosticsText = "Diagnostics will appear after the next navigation update.";
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -204,7 +224,15 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private final Map<String, AlternativeOfferState> alternateOfferStates = new HashMap<>();
     private final Map<String, AlternativePathResult> alternatePathCache = new HashMap<>();
     private final Map<String, RouteContextDescription> alternateContextCache = new HashMap<>();
+    private final DecisionPanelState decisionPanelState = new DecisionPanelState();
+    private final ReturnDecisionTracker returnDecisionTracker = new ReturnDecisionTracker();
+    private boolean returnDecisionApproaching;
+    private Double lastReturnDecisionDistanceMeters;
     private String currentAlternatePassId = null;
+    private String lastDecisionQuestionPassId = null;
+    private String lastDecisionOptionsPassId = null;
+    private String lastDecisionSelectionPassId = null;
+    private long lastProcessedNavigationLocationTimestamp = -1L;
     private DecisionPoint currentAlternateJunction;
     private Branch currentAlternateBranch;
     private String currentJunctionQuestion;
@@ -237,6 +265,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
         
         initializeViews();
+        restoreDecisionPanelState(savedInstanceState);
         initializeSensors();
         initializeMap();
         initializeEngine();
@@ -363,6 +392,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         textRouteDirection = findViewById(R.id.textRouteDirection);
         textAlternatePrompt = findViewById(R.id.textAlternatePrompt);
         textAlternateResult = findViewById(R.id.textAlternateResult);
+        textAlternateCompactDetails = findViewById(R.id.textAlternateCompactDetails);
         textResearchBanner = findViewById(R.id.textResearchBanner);
 
         buttonStartStop = findViewById(R.id.buttonStartStop);
@@ -374,9 +404,13 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         buttonAlternateSecondary = findViewById(R.id.buttonAlternateSecondary);
         buttonAlternateRepeat = findViewById(R.id.buttonAlternateRepeat);
         buttonAlternateNotNow = findViewById(R.id.buttonAlternateNotNow);
+        buttonAlternateMinimize = findViewById(R.id.buttonAlternateMinimize);
+        buttonAlternateExpand = findViewById(R.id.buttonAlternateExpand);
         checkPauseForSpeech = findViewById(R.id.checkPauseForSpeech);
         layoutAlternatePath = findViewById(R.id.layoutAlternatePath);
         layoutAlternateButtons = findViewById(R.id.layoutAlternateButtons);
+        layoutAlternateCompact = findViewById(R.id.layoutAlternateCompact);
+        layoutAlternateExpanded = findViewById(R.id.layoutAlternateExpanded);
         buttonCenterMap = findViewById(R.id.buttonCenterMap);
         imageDirectionArrow = findViewById(R.id.imageDirectionArrow);
         cardDirection = findViewById(R.id.cardDirection);
@@ -412,6 +446,18 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 }
             });
         }
+        if (buttonAlternateMinimize != null) {
+            buttonAlternateMinimize.setOnClickListener(v -> {
+                decisionPanelState.minimize();
+                renderDecisionPanelMode(null, null);
+            });
+        }
+        if (buttonAlternateExpand != null) {
+            buttonAlternateExpand.setOnClickListener(v -> {
+                decisionPanelState.expand();
+                renderDecisionPanelMode(null, null);
+            });
+        }
         
         if (buttonPause != null) {
             buttonPause.setOnClickListener(v -> {
@@ -429,6 +475,23 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (isSimulationMode && checkPauseForSpeech != null) {
             checkPauseForSpeech.setVisibility(View.VISIBLE);
             checkPauseForSpeech.setChecked(true);
+        }
+    }
+
+    private void restoreDecisionPanelState(Bundle savedInstanceState) {
+        if (savedInstanceState == null) {
+            return;
+        }
+        String passId = savedInstanceState.getString(STATE_DECISION_PASS_ID);
+        currentAlternatePassId = passId;
+        decisionPanelState.restore(
+                passId,
+                savedInstanceState.getBoolean(STATE_DECISION_MINIMIZED, false),
+                savedInstanceState.getString(STATE_DECISION_SELECTED_BRANCH));
+        if (passId != null) {
+            returnDecisionTracker.restorePending(passId);
+            alternateOfferStates.put(passId, AlternativeOfferState.OFFERED);
+            lastDecisionQuestionPassId = passId;
         }
     }
     
@@ -606,6 +669,11 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (location == null) {
             return;
         }
+        if (location.getTimestampMillis() == lastProcessedNavigationLocationTimestamp) {
+            Log.d(VOICE_TAG, "GPS_FIX_IGNORED reason=DUPLICATE timestamp=" + location.getTimestampMillis());
+            return;
+        }
+        lastProcessedNavigationLocationTimestamp = location.getTimestampMillis();
 
         GeoPoint gpsPoint = location.toGeoPoint();
         currentPosition = gpsPoint;
@@ -627,40 +695,19 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             if (simulationLocationProvider != null && location.getHeadingDegrees() != null && imageDirectionArrow != null) {
                 imageDirectionArrow.setRotation(location.getHeadingDegrees().floatValue());
             }
-            applyGuidanceResult(navigationEngine.evaluate(
-                    getActiveTravelRoute(),
-                    location,
-                    activeDecisionPoints,
-                    navigationState
-            ), location);
+            updateNavigationEngine(location);
             return;
         }
 
-        if (accuracy < 15) {
-            useGPSForTrace = true;
-        } else if (accuracy < 25) {
-            useGPSForTrace = accuracy < 20;
-        } else {
-            useGPSForTrace = false;
-        }
+        useGPSForTrace = shouldRecordGpsFix(location);
 
         if (isTracking) {
             deadReckoningEngine.calibrateWithGPS(toAndroidLocation(location));
 
             if (isReturnMode()) {
                 updateReturnGuidance(gpsPoint, location);
-            } else if (useGPSForTrace && accuracy < 15) {
-                if (lastGPSPoint == null) {
-                    pathPoints.add(gpsPoint);
-                } else {
-                    double distance = GeoPathUtils.distanceBetween(lastGPSPoint, gpsPoint);
-                    if (distance > 1.0) {
-                        pathPoints.add(gpsPoint);
-                    }
-                }
-                lastGPSPoint = gpsPoint;
-                currentPosition = gpsPoint;
-                updatePathOnMap();
+            } else if (useGPSForTrace) {
+                recordGpsPoint(location);
             }
 
             if (!isReturnMode() && startPosition == null && accuracy < 10) {
@@ -695,6 +742,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         simulationTravelRoute = new ArrayList<>(pathPoints);
         deadReckoningEngine.start();
         pathPoints.clear();
+        pathTimestamps.clear();
+        pathAccuracies.clear();
+        pathHeadings.clear();
+        pathSources.clear();
         startPosition = null;
         lastGPSPoint = null;
         if (textRouteGuide != null) {
@@ -1038,7 +1089,16 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
 
         Trip trip = new Trip("Trip " + System.currentTimeMillis());
-        trip.setPathPoints(new ArrayList<>(recordedPath));
+        for (int i = 0; i < recordedPath.size(); i++) {
+            GeoPoint point = recordedPath.get(i);
+            trip.addPoint(
+                    point,
+                    i < pathTimestamps.size() ? pathTimestamps.get(i) : System.currentTimeMillis(),
+                    i < pathAccuracies.size() ? pathAccuracies.get(i) : null,
+                    i < pathHeadings.size() ? pathHeadings.get(i) : null,
+                    i < pathSources.size() ? pathSources.get(i) : "REAL_GPS"
+            );
+        }
         trip.setTotalDistance(0);
         trip.setTotalSteps(deadReckoningEngine.getStepCount());
         trip.finish();
@@ -1116,14 +1176,13 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, LOCATION_PERMISSION_REQUEST);
         }
         Toast.makeText(this, R.string.return_navigation_started, Toast.LENGTH_SHORT).show();
-        speakGuidanceOnce(getString(R.string.nav_speech_started));
+        speakGuidanceOnce(StraightGuidanceTracker.RETURN_START_TEXT);
     }
 
     private void updateReturnGuidance(GeoPoint position, NavigationLocation location) {
         if (!isReturnMode() || position == null || activeReturnRoute.size() < 2) {
             return;
         }
-
         NavigationLocation effectiveLocation = location != null ? location : new NavigationLocation(
                 position.getLatitude(),
                 position.getLongitude(),
@@ -1132,13 +1191,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 System.currentTimeMillis(),
                 false
         );
-        GuidanceResult result = navigationEngine.evaluate(
-                getActiveTravelRoute(),
-                effectiveLocation,
-                activeDecisionPoints,
-                navigationState
-        );
-        applyGuidanceResult(result, effectiveLocation);
+        updateNavigationEngine(effectiveLocation);
 
         RouteSnapResult snap = snapToRoute(position, activeReturnRoute);
         if (snap != null) {
@@ -1151,6 +1204,52 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 returnRouteIndex = snappedIndex;
             }
         }
+    }
+
+    private boolean shouldRecordGpsFix(NavigationLocation location) {
+        if (location == null || !isValidCoordinate(location.getLatitude(), location.getLongitude())) {
+            return false;
+        }
+        float accuracy = location.getAccuracyMeters();
+        return !Float.isNaN(accuracy) && accuracy <= 35f;
+    }
+
+    private void recordGpsPoint(NavigationLocation location) {
+        GeoPoint gpsPoint = location.toGeoPoint();
+        float accuracy = location.getAccuracyMeters();
+        double minDistance = accuracy <= 15f ? 1.0 : accuracy <= 25f ? 3.0 : 6.0;
+        if (lastGPSPoint != null && GeoPathUtils.distanceBetween(lastGPSPoint, gpsPoint) < minDistance) {
+            return;
+        }
+
+        pathPoints.add(gpsPoint);
+        pathTimestamps.add(location.getTimestampMillis());
+        pathAccuracies.add(accuracy);
+        pathHeadings.add(location.getHeadingDegrees() != null ? location.getHeadingDegrees() : deadReckoningEngine.getHeading());
+        pathSources.add("REAL_GPS");
+        lastGPSPoint = gpsPoint;
+        currentPosition = gpsPoint;
+        if (startPosition == null) {
+            startPosition = gpsPoint;
+            mapView.getController().animateTo(startPosition);
+        }
+        updatePathOnMap();
+    }
+
+    private static boolean isValidCoordinate(double latitude, double longitude) {
+        return latitude >= -90 && latitude <= 90
+                && longitude >= -180 && longitude <= 180
+                && !(latitude == 0 && longitude == 0);
+    }
+
+    private void updateNavigationEngine(NavigationLocation location) {
+        navigationState.setRequireExplicitDecisionChoice(isReturnMode());
+        applyGuidanceResult(navigationEngine.evaluate(
+                getActiveTravelRoute(),
+                location,
+                activeDecisionPoints,
+                navigationState
+        ), location);
     }
 
     private void loadDecisionPointsForRoute(Trip trip, List<GeoPoint> route, String cacheKey) {
@@ -1258,7 +1357,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             textRouteGuide.setText(mainInstructionText(result));
         }
         updateRouteDirectionPanel(result);
-        updateAlternatePathCard(result);
+        updateReturnDecisionFlow(result);
         latestDiagnosticsText = navigationDiagnosticsText(result, location);
         if (textCalibrationStatus != null) {
             if (result.getRouteStatus() == RouteStatus.OFF_ROUTE) {
@@ -1270,8 +1369,12 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             }
         }
 
-        if (result.shouldSpeak() && result.getSpeechText() != null && result.getRouteStatus() != RouteStatus.ARRIVED) {
+        updateStraightGuidanceReset(result);
+        if (result.shouldSpeak() && result.getSpeechText() != null && result.getRouteStatus() != RouteStatus.ARRIVED
+                && !returnDecisionTracker.hasPendingDecision()) {
             speakNavigationInstruction(result);
+        } else {
+            maybeSpeakPeriodicStraightGuidance(result, location);
         }
 
         renderNextJunctionHighlight(result.getNextDecisionPoint());
@@ -1284,7 +1387,9 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         String nextType = result != null && result.getNextDecisionPoint() != null
                 ? "Decision point"
                 : "Next";
-        String distance = result != null && result.getDistanceToNextDecisionPointMeters() != null
+        String distance = lastReturnDecisionDistanceMeters != null
+                ? String.format(Locale.US, "%.0f m", lastReturnDecisionDistanceMeters)
+                : result != null && result.getDistanceToNextDecisionPointMeters() != null
                 ? String.format(Locale.US, "%.0f m", result.getDistanceToNextDecisionPointMeters())
                 : "--";
         textRouteDirection.setText(String.format(Locale.US,
@@ -1292,6 +1397,81 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 travelDirectionLabel(),
                 nextType,
                 distance));
+    }
+
+    private void updateReturnDecisionFlow(GuidanceResult result) {
+        if (!isReturnMode() || result == null) {
+            return;
+        }
+        if (result.getRouteStatus() == RouteStatus.ARRIVED) {
+            returnDecisionTracker.reset();
+            returnDecisionApproaching = false;
+            lastReturnDecisionDistanceMeters = null;
+            hideAlternatePathCard();
+            return;
+        }
+        ReturnDecisionTracker.Update update = returnDecisionTracker.update(
+                activeDecisionPoints,
+                result.getRouteProgressMeters(),
+                result.getRouteStatus() == RouteStatus.ON_ROUTE);
+        if (update.state == ReturnDecisionTracker.State.RESOLVED && update.transitioned) {
+            returnDecisionApproaching = false;
+            lastReturnDecisionDistanceMeters = null;
+            straightGuidanceTracker.seed(result.getRouteProgressMeters());
+            Log.d(VOICE_TAG, "DECISION_TRANSITION from=EXITING to=RESOLVED progress=" + result.getRouteProgressMeters());
+            return;
+        }
+        ReturnDecisionOptions options = update.point != null ? returnDecisionOptions(update.point) : null;
+        if (update.point == null || options == null) {
+            returnDecisionApproaching = false;
+            lastReturnDecisionDistanceMeters = null;
+            return;
+        }
+        returnDecisionApproaching = update.state == ReturnDecisionTracker.State.APPROACHING;
+        lastReturnDecisionDistanceMeters = update.distanceMetres;
+        String passId = passId(update.point);
+        Log.d(VOICE_TAG, String.format(Locale.US,
+                "DECISION_UI id=%s distance=%.1fm state=%s crossed=%s provider=%s",
+                passId, update.distanceMetres, update.state, update.crossed,
+                result.getRouteStatus() == RouteStatus.ON_ROUTE ? (isSimulationMode ? "SIMULATION" : "REAL_GPS") : "OFF_ROUTE"));
+        if (update.transitioned) {
+            Log.d(VOICE_TAG, String.format(Locale.US,
+                    "DECISION_TRANSITION id=%s to=%s distance=%.1fm progress=%.1fm",
+                    passId, update.state, update.distanceMetres, result.getRouteProgressMeters()));
+        }
+        if (update.announceApproach) {
+            Log.d(VOICE_TAG, "SPEECH_EVENT eventId=" + passId + "_approach alreadySpoken=false text=Decision point ahead.");
+            TrailSpeakBus.speakUrgentlyLatest("Decision point ahead.", null);
+            currentAlternateJunction = update.point;
+            currentAlternatePassId = passId;
+            Branch alternate = branchById(update.point, options.getAlternateBranchId());
+            if (alternate != null) {
+                checkAlternatePath(update.point, alternate);
+            }
+        }
+        if (update.state != ReturnDecisionTracker.State.PENDING) {
+            return;
+        }
+        currentAlternateJunction = update.point;
+        currentAlternatePassId = passId;
+        decisionPanelState.show(passId);
+        AlternativeOfferState offerState = alternateOfferStates.getOrDefault(passId, AlternativeOfferState.NOT_OFFERED);
+        Branch alternateBranch = branchById(update.point, options.getAlternateBranchId());
+        if (!passId.equals(lastDecisionQuestionPassId)) {
+            if (offerState == AlternativeOfferState.NOT_OFFERED) {
+                alternateOfferStates.put(passId, AlternativeOfferState.OFFERED);
+            }
+            tripState = TripState.WAITING_FOR_JUNCTION_CHOICE;
+            if (isSimulationMode && simulationLocationProvider != null && simulationPlaying) {
+                simulationLocationProvider.pause();
+                simulationPlaying = false;
+            }
+            currentJunctionQuestion = "Decision point ahead. Which way do you want to go?";
+            Log.d(VOICE_TAG, "SPEECH_EVENT eventId=" + passId + "_question alreadySpoken=false text=Which way do you want to go?");
+            TrailSpeakBus.speakUrgentlyLatest(currentJunctionQuestion, null);
+            lastDecisionQuestionPassId = passId;
+        }
+        showAlternateOffer(result, update.point, options, alternateBranch);
     }
 
     private void updateAlternatePathCard(GuidanceResult result) {
@@ -1305,6 +1485,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         String passId = passId(junction);
         currentAlternateJunction = junction;
         currentAlternatePassId = passId;
+        decisionPanelState.show(passId);
         AlternativeOfferState state = alternateOfferStates.getOrDefault(passId, AlternativeOfferState.NOT_OFFERED);
         if (state == AlternativeOfferState.DECLINED || state == AlternativeOfferState.PASSED) {
             hideAlternatePathCard();
@@ -1325,8 +1506,8 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             if (isSimulationMode && simulationLocationProvider != null && simulationPlaying) {
                 simulationLocationProvider.pause();
                 simulationPlaying = false;
-                tripState = TripState.WAITING_FOR_JUNCTION_CHOICE;
             }
+            tripState = TripState.WAITING_FOR_JUNCTION_CHOICE;
             if (!result.shouldSpeak()) {
                 currentJunctionQuestion = String.format(Locale.US,
                         "Decision point ahead. The %s path is the way you came. Would you like me to check how long the %s path takes?",
@@ -1340,7 +1521,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private boolean canOfferAlternatePath(GuidanceResult result, DecisionPoint junction) {
-        if (navigationMode() != NavigationMode.RETURN || result == null || junction == null || result.getRouteStatus() != RouteStatus.ON_ROUTE
+        if (tripState != TripState.RETURN_TRAVELLING || result == null || junction == null || result.getRouteStatus() != RouteStatus.ON_ROUTE
                 || result.isJunctionPassed() || result.getDistanceToNextDecisionPointMeters() == null
                 || returnDecisionOptions(junction) == null) {
             return false;
@@ -1361,14 +1542,21 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             return;
         }
         textAlternatePrompt.setText(String.format(Locale.US,
-                "RETURN DECISION\n\nRecommended:\n%s - THE WAY YOU CAME\n\nAlternative:\n%s - CHECK TIME TO START\n\nWhich way would you like to go?",
-                options.getSavedDirection().toUpperCase(Locale.US),
-                options.getAlternateDirection().toUpperCase(Locale.US)));
+                "RETURN DECISION\n\nRecommended:\n%s - THE WAY YOU CAME\n\nAlternative:\nCHECKING PATH\n\nWhich way would you like to go?",
+                options.getSavedDirection().toUpperCase(Locale.US)));
         layoutAlternatePath.setVisibility(View.VISIBLE);
+        renderDecisionPanelMode(result, options);
 
         AlternativeOfferState state = alternateOfferStates.getOrDefault(passId(junction), AlternativeOfferState.OFFERED);
+        if (state == AlternativeOfferState.ANSWERED && currentAlternateBranch != null) {
+            AlternativePathResult cached = alternatePathCache.get(alternateCacheKey(junction, currentAlternateBranch));
+            if (cached != null) {
+                showAlternateResult(passId(junction), cached);
+                return;
+            }
+        }
         if (layoutAlternateButtons != null) {
-            layoutAlternateButtons.setVisibility(state == AlternativeOfferState.CALCULATING ? View.GONE : View.VISIBLE);
+            layoutAlternateButtons.setVisibility(View.VISIBLE);
         }
         if (textAlternateResult != null) {
             textAlternateResult.setVisibility(state == AlternativeOfferState.CALCULATING ? View.VISIBLE : View.GONE);
@@ -1378,15 +1566,16 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
 
         buttonAlternatePrimary.setText(String.format(Locale.US, "TAKE %s", options.getSavedDirection().toUpperCase(Locale.US)));
-        buttonAlternatePrimary.setEnabled(state != AlternativeOfferState.CALCULATING);
+        buttonAlternatePrimary.setEnabled(true);
         buttonAlternatePrimary.setOnClickListener(v -> chooseSavedPath());
         if (buttonAlternateSecondary != null) {
             buttonAlternateSecondary.setVisibility(View.VISIBLE);
             configureAlternateButton(buttonAlternateSecondary, junction, alternateBranch, options);
         }
-        buttonAlternateNotNow.setText("STAY ON SAVED PATH");
-        buttonAlternateNotNow.setEnabled(state != AlternativeOfferState.CALCULATING);
-        buttonAlternateNotNow.setOnClickListener(v -> declineAlternateOffer());
+        buttonAlternateNotNow.setText("REPEAT QUESTION");
+        buttonAlternateNotNow.setEnabled(true);
+        buttonAlternateNotNow.setOnClickListener(v -> TrailSpeakBus.speakUrgentlyLatest(
+                currentJunctionQuestion != null ? currentJunctionQuestion : "Which way do you want to go?", null));
         if (buttonAlternateRepeat != null) {
             buttonAlternateRepeat.setText("REPEAT");
             buttonAlternateRepeat.setOnClickListener(v -> {
@@ -1401,7 +1590,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (button == null || branch == null) {
             return;
         }
-        button.setText(String.format(Locale.US, "CHECK %s", options.getAlternateDirection().toUpperCase(Locale.US)));
+        button.setText("CHECK ALTERNATE");
         button.setEnabled(alternateOfferStates.getOrDefault(passId(junction), AlternativeOfferState.OFFERED)
                 != AlternativeOfferState.CALCULATING);
         button.setOnClickListener(v -> checkAlternatePath(junction, branch));
@@ -1549,6 +1738,11 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         String contextKey = alternateContextCacheKey(passId, currentAlternateBranch, result);
         currentAlternateContextDescription = alternateContextCache.get(contextKey);
         alternateOfferStates.put(passId, AlternativeOfferState.ANSWERED);
+        if (!returnDecisionTracker.hasPendingDecision()) {
+            latestAlternateDiagnostics = diagnosticsForAlternate(passId, null, result, result.getReason());
+            return;
+        }
+        decisionPanelState.show(passId);
         if (layoutAlternatePath != null) {
             layoutAlternatePath.setVisibility(View.VISIBLE);
         }
@@ -1560,7 +1754,15 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             textAlternateResult.setText(alternateResultText(result, currentAlternateContextDescription));
         }
         latestAlternateDiagnostics = diagnosticsForAlternate(passId, null, result, result.getReason());
-        TrailSpeakBus.speakUrgentlyLatest(alternateResultText(result, null), null);
+        if (!passId.equals(lastDecisionOptionsPassId)) {
+            lastDecisionOptionsPassId = passId;
+            String optionsText = alternateResultText(result, null);
+            Log.d(VOICE_TAG, "SPEECH_EVENT eventId=" + passId + "_options alreadySpoken=false text=" + optionsText);
+            TrailSpeakBus.speakUrgentlyLatest(optionsText, null);
+        } else {
+            Log.d(VOICE_TAG, "SPEECH_SUPPRESSED eventId=" + passId + "_options reason=ALREADY_SPOKEN");
+        }
+        renderDecisionPanelMode(null, returnDecisionOptions(currentAlternateJunction));
         if (buttonAlternatePrimary != null) {
             ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
             buttonAlternatePrimary.setText("TAKE SAVED PATH");
@@ -1570,7 +1772,8 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (buttonAlternateSecondary != null) {
             boolean usable = !result.getPathPoints().isEmpty();
             ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
-            String alternate = options != null ? options.getAlternateDirection() : result.getBranchDirection();
+            String alternate = result.getBranchDirection() != null ? result.getBranchDirection()
+                    : options != null ? options.getAlternateDirection() : "alternate";
             buttonAlternateSecondary.setVisibility(View.VISIBLE);
             buttonAlternateSecondary.setText(usable
                     ? String.format(Locale.US, "TAKE %s", alternate.toUpperCase(Locale.US))
@@ -1586,10 +1789,38 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             buttonAlternateNotNow.setText("REPEAT");
             buttonAlternateNotNow.setOnClickListener(v -> TrailSpeakBus.speakUrgentlyLatest(alternateResultText(result, currentAlternateContextDescription), null));
         }
+        logBranchGeometry(result);
         if (!result.getPathPoints().isEmpty() && (result.isReachesDestination() || result.isReconnectsToSavedRoute())
                 && currentAlternateContextDescription == null) {
             startRouteContextSearch(passId, currentAlternateBranch, result, contextKey, alternateSearchGeneration);
         }
+    }
+
+    private void logBranchGeometry(AlternativePathResult result) {
+        AlternativePathEvaluator.BranchGeometry saved = alternativePathEvaluator.savedBranchGeometry(
+                currentAlternateJunction, getActiveTravelRoute());
+        AlternativePathEvaluator.BranchGeometry alternate = alternativePathEvaluator.alternateBranchGeometry(
+                currentAlternateJunction, getActiveTravelRoute(), result.getPathPoints());
+        if (saved == null || alternate == null) return;
+        double separation = alternativePathEvaluator.branchSeparationDegrees(saved, alternate);
+        Log.d(VOICE_TAG, String.format(Locale.US,
+                "BRANCH_GEOMETRY decision=%s incoming=%s savedOutgoing=%s savedAngle=%.1f savedDirection=%s alternateOutgoing=%s alternateAngle=%.1f alternateDirection=%s separation=%.1f",
+                passId(currentAlternateJunction), pointText(saved.incomingPoint), pointText(saved.outgoingPoint),
+                saved.signedAngleDegrees, saved.direction, pointText(alternate.outgoingPoint),
+                alternate.signedAngleDegrees, alternate.direction, separation));
+        if (separation < AlternativePathEvaluator.MIN_BRANCH_SEPARATION_DEGREES) {
+            Log.e(VOICE_TAG, "BRANCH_GEOMETRY_ERROR reason=SAME_OUTGOING_GEOMETRY");
+        }
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0 && textAlternateResult != null) {
+            textAlternateResult.append(String.format(Locale.US,
+                    "\n\nSaved: %s, angle=%.0f\nAlternate: %s, angle=%.0f",
+                    saved.direction.toUpperCase(Locale.US), saved.signedAngleDegrees,
+                    alternate.direction.toUpperCase(Locale.US), alternate.signedAngleDegrees));
+        }
+    }
+
+    private String pointText(GeoPoint point) {
+        return String.format(Locale.US, "(%.7f,%.7f)", point.getLatitude(), point.getLongitude());
     }
 
     private void startRouteContextSearch(String passId,
@@ -1638,23 +1869,39 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void chooseAlternatePath(AlternativePathResult result) {
-        if (!isSimulationMode || simulationLocationProvider == null || currentAlternateJunction == null
+        if (currentAlternatePassId == null || currentAlternateJunction == null
                 || result == null || result.getPathPoints().isEmpty()) {
             return;
         }
+        decisionPanelState.selectBranch(result.getStartNodeId());
+        returnDecisionTracker.select(currentAlternatePassId, navigationState.getLastRouteDistanceMeters());
+        returnDecisionApproaching = false;
+        lastReturnDecisionDistanceMeters = null;
         List<GeoPoint> selectedRoute = new ArrayList<>();
         selectedRoute.add(new GeoPoint(currentAlternateJunction.getLatitude(), currentAlternateJunction.getLongitude()));
         GeoPathUtils.appendUniquePoints(selectedRoute, result.getPathPoints());
         if (result.isReconnectsToSavedRoute()) {
             appendSavedRouteAfterProgress(selectedRoute, result.getReconnectProgressMeters());
         }
+        if (!isSimulationMode || simulationLocationProvider == null) {
+            alternateOfferStates.put(currentAlternatePassId, AlternativeOfferState.ANSWERED);
+            activeReturnRoute = new ArrayList<>(selectedRoute);
+            Collections.reverse(activeReturnRoute);
+            returnDecisionTracker.restartProgressTracking();
+            loadDecisionPointsForRoute(viewingTrip, selectedRoute, activeRouteId);
+            updatePathOnMap();
+            tripState = TripState.RETURN_TRAVELLING;
+            speakSelectedBranchOnce(currentAlternatePassId, "Take the alternate path.");
+            hideAlternatePathCard();
+            return;
+        }
         simulationTravelRoute = new ArrayList<>(selectedRoute);
         simulationLocationProvider.setRoute(simulationTravelRoute);
         simulationLocationProvider.play();
         simulationPlaying = true;
-        tripState = TripState.RETURN_TRAVELLING_AFTER_CHOICE;
+        tripState = TripState.RETURN_TRAVELLING;
         alternateOfferStates.put(currentAlternatePassId, AlternativeOfferState.ANSWERED);
-        TrailSpeakBus.speakUrgentlyLatest("Taking the alternate path. Continue toward the start.", null);
+        speakSelectedBranchOnce(currentAlternatePassId, "Take the alternate path.");
         hideAlternatePathCard();
     }
 
@@ -1676,19 +1923,21 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
     private String alternateResultText(AlternativePathResult result, RouteContextDescription context) {
         ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
-        String branch = options != null ? options.getAlternateDirection()
-                : result.getBranchDirection() != null ? result.getBranchDirection() : "other";
+        String branch = result.getBranchDirection() != null ? result.getBranchDirection()
+                : options != null ? options.getAlternateDirection() : "other";
         if (navigationMode() == NavigationMode.RETURN
                 && (result.isReachesDestination() || result.isReconnectsToSavedRoute())) {
             String recommended = options != null ? options.getSavedDirection()
                     : alternativePathEvaluator.recommendedLabel(currentAlternateJunction, getActiveTravelRoute());
             String text = String.format(Locale.US,
-                    "Alternative:\n%s\n\nTime to START:\nAbout %.0f minutes\n\nSaved path:\n%s, about %.0f minutes",
+                    "Alternative:\n%s\n\nTime to START:\nAbout %.0f minutes\nExtra time:\nAbout %.0f minutes\n\nSaved path:\n%s, about %.0f minutes\n\nRecommendation:\n%s",
                     branch.toUpperCase(Locale.US),
                     Math.max(1, result.getEstimatedMinutes()),
+                    Math.max(0, result.getExtraMinutes()),
                     recommended.toUpperCase(Locale.US),
                     Math.max(1, result.getSavedRemainingDistanceMeters()
-                            / AlternativePathEvaluator.DEFAULT_WALKING_SPEED_METERS_PER_SECOND / 60.0));
+                            / AlternativePathEvaluator.DEFAULT_WALKING_SPEED_METERS_PER_SECOND / 60.0),
+                    result.getExtraMinutes() <= 2.0 ? "Either path is reasonable." : "Stay on the saved path.");
             return text + "\n\nRoute context:\n" + contextBullets(context);
         }
         if (result.getStatus() == AlternativePathResult.Status.REACHES_DESTINATION) {
@@ -1753,20 +2002,23 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void declineAlternateOffer() {
-        if (currentAlternatePassId != null) {
-            alternateOfferStates.put(currentAlternatePassId, AlternativeOfferState.DECLINED);
-            latestAlternateDiagnostics = "Alternate path: declined for " + currentAlternatePassId;
-        }
-        hideAlternatePathCard();
-        chooseSavedPath();
+        TrailSpeakBus.speakUrgentlyLatest(currentJunctionQuestion != null
+                ? currentJunctionQuestion : "Which way do you want to go?", null);
     }
 
     private void chooseSavedPath() {
+        if (currentAlternatePassId == null) {
+            return;
+        }
+        decisionPanelState.selectBranch("saved");
+        returnDecisionTracker.select(currentAlternatePassId, navigationState.getLastRouteDistanceMeters());
+        returnDecisionApproaching = false;
+        lastReturnDecisionDistanceMeters = null;
         if (currentAlternatePassId != null) {
             alternateOfferStates.put(currentAlternatePassId, AlternativeOfferState.ANSWERED);
         }
-        tripState = TripState.RETURN_TRAVELLING_AFTER_CHOICE;
-        TrailSpeakBus.speakUrgentlyLatest("Taking the saved path, the way you came. Continue toward the start.", null);
+        tripState = TripState.RETURN_TRAVELLING;
+        speakSelectedBranchOnce(currentAlternatePassId, "Take the saved path.");
         if (isSimulationMode && simulationLocationProvider != null) {
             simulationPlaying = true;
             simulationLocationProvider.play();
@@ -1786,14 +2038,69 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void hideAlternatePathCard() {
+        decisionPanelState.hide();
         if (layoutAlternatePath != null) {
             layoutAlternatePath.setVisibility(View.GONE);
         }
     }
 
+    private void renderDecisionPanelMode(GuidanceResult result, ReturnDecisionOptions options) {
+        if (layoutAlternatePath == null || layoutAlternateCompact == null || layoutAlternateExpanded == null) {
+            return;
+        }
+        boolean minimized = decisionPanelState.isMinimized();
+        layoutAlternateCompact.setVisibility(minimized ? View.VISIBLE : View.GONE);
+        layoutAlternateExpanded.setVisibility(minimized ? View.GONE : View.VISIBLE);
+        updateDecisionPanelHeight(minimized);
+        if (minimized && textAlternateCompactDetails != null) {
+            if (options == null) {
+                options = returnDecisionOptions(currentAlternateJunction);
+            }
+            textAlternateCompactDetails.setText(String.format(Locale.US,
+                    "%s · Recommended: %s",
+                    compactDecisionDistance(result),
+                    options != null ? options.getSavedDirection() : "--"));
+        }
+    }
+
+    private void updateDecisionPanelHeight(boolean minimized) {
+        View target = layoutAlternateExpanded != null ? layoutAlternateExpanded : layoutAlternatePath;
+        ViewGroup.LayoutParams params = target.getLayoutParams();
+        if (params == null) {
+            return;
+        }
+        params.height = minimized
+                ? ViewGroup.LayoutParams.WRAP_CONTENT
+                : (int) (getResources().getDisplayMetrics().heightPixels * 0.45f);
+        target.setLayoutParams(params);
+    }
+
+    private String compactDecisionDistance(GuidanceResult result) {
+        if (lastReturnDecisionDistanceMeters != null) {
+            return String.format(Locale.US, "%.0f m to junction", lastReturnDecisionDistanceMeters);
+        }
+        if (result != null && result.getDistanceToNextDecisionPointMeters() != null) {
+            return String.format(Locale.US, "%.0f m to junction", result.getDistanceToNextDecisionPointMeters());
+        }
+        if (currentPosition != null && currentAlternateJunction != null) {
+            double distance = currentPosition.distanceToAsDouble(new GeoPoint(
+                    currentAlternateJunction.getLatitude(),
+                    currentAlternateJunction.getLongitude()));
+            return String.format(Locale.US, "%.0f m to junction", distance);
+        }
+        return "Distance: --";
+    }
+
     private void resetAlternatePathOffers() {
+        returnDecisionTracker.reset();
+        returnDecisionApproaching = false;
+        lastReturnDecisionDistanceMeters = null;
+        decisionPanelState.reset();
         alternateOfferStates.clear();
         currentAlternatePassId = null;
+        lastDecisionQuestionPassId = null;
+        lastDecisionOptionsPassId = null;
+        lastDecisionSelectionPassId = null;
         currentAlternateJunction = null;
         currentAlternateBranch = null;
         currentJunctionQuestion = null;
@@ -2006,9 +2313,19 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 ? String.format(Locale.US, "remaining %.1f m, endpoint %.1f m", remaining, endpointDistance)
                 : "not arrived";
         return String.format(Locale.US,
-                "Simulation cycle ID: %d\nTrip state: %s\nNavigation mode: %s\nCurrent route direction: %s\nArrival target: %s\nDistance remaining: %s\nCurrent endpoint distance: %s\nArrival reason: %s\n\n%s\n\n%s\nProgress: %.0f m\nDetected junction type: %s\nUnique branch count: %s\nSaved branch ID: %s\nAlternate branch ID: %s\nIncoming bearing: %s\nSaved outgoing bearing: %s\nSigned angle: %s\nSaved direction: %s\nAlternate direction: %s\nUI recommendation: %s\nVoice recommendation: %s\nDirection consistency: %s\nDistance: %s\nRecommended: %s\nWarning spoken: %s\nDirection spoken: %s\nJunction passed: %s\nSimulation paused: %s\nLast TTS delay: %s\nSuppression: %s",
-                simulationCycleId,
+                "Provider: %s\nGPS accuracy: %s\nTrip state: %s\nDistance to route: %s\nRoute progress: %s\nDistance to next decision point: %s\nSelected return branch: %s\n\nSimulation cycle ID: %d\nNavigation mode: %s\nCurrent route direction: %s\nArrival target: %s\nDistance remaining: %s\nCurrent endpoint distance: %s\nArrival reason: %s\n\n%s\n\n%s\nProgress: %.0f m\nDetected junction type: %s\nUnique branch count: %s\nSaved branch ID: %s\nAlternate branch ID: %s\nIncoming bearing: %s\nSaved outgoing bearing: %s\nSigned angle: %s\nSaved direction: %s\nAlternate direction: %s\nUI recommendation: %s\nVoice recommendation: %s\nDirection consistency: %s\nDistance: %s\nRecommended: %s\nWarning spoken: %s\nDirection spoken: %s\nJunction passed: %s\nSimulation paused: %s\nLast TTS delay: %s\nSuppression: %s",
+                location != null && location.isSimulated() ? "SIMULATION" : "REAL_GPS",
+                location != null && !Float.isNaN(location.getAccuracyMeters())
+                        ? String.format(Locale.US, "%.1f m", location.getAccuracyMeters()) : "--",
                 tripState,
+                result != null && !Double.isNaN(result.getDistanceToRouteMeters())
+                        ? String.format(Locale.US, "%.1f m", result.getDistanceToRouteMeters()) : "--",
+                result != null && !Double.isNaN(result.getRouteProgressMeters())
+                        ? String.format(Locale.US, "%.1f m", result.getRouteProgressMeters()) : "--",
+                result != null && result.getDistanceToNextDecisionPointMeters() != null
+                        ? String.format(Locale.US, "%.1f m", result.getDistanceToNextDecisionPointMeters()) : "--",
+                options != null ? options.getSavedDirection() : "--",
+                simulationCycleId,
                 navigationMode(),
                 currentRouteDirection(),
                 arrivalTarget(),
@@ -2084,6 +2401,17 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 : "You reached the destination.";
     }
 
+    private String navigationPausedDiagnosticsText(NavigationLocation location) {
+        return String.format(Locale.US,
+                "Provider: %s\nGPS accuracy: %s\nTrip state: %s\nDistance to route: paused\nRoute progress: paused\nDistance to next decision point: paused\nSelected return branch: %s\n\nGuidance is paused at a decision point.",
+                location != null && location.isSimulated() ? "SIMULATION" : "REAL_GPS",
+                location != null && !Float.isNaN(location.getAccuracyMeters())
+                        ? String.format(Locale.US, "%.1f m", location.getAccuracyMeters()) : "--",
+                tripState,
+                currentAlternateJunction != null && returnDecisionOptions(currentAlternateJunction) != null
+                        ? returnDecisionOptions(currentAlternateJunction).getSavedDirection() : "--");
+    }
+
     private String passId(DecisionPoint point) {
         if (point == null) {
             return "none";
@@ -2099,6 +2427,133 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             return null;
         }
         return travelRoute.get(travelRoute.size() - 1);
+    }
+
+    private void updateStraightGuidanceReset(GuidanceResult result) {
+        if (result == null) {
+            return;
+        }
+        if (result.getRouteStatus() == RouteStatus.OFF_ROUTE) {
+            wasOffRoute = true;
+            return;
+        }
+        if (wasOffRoute && result.getRouteStatus() == RouteStatus.ON_ROUTE) {
+            wasOffRoute = false;
+            straightGuidanceTracker.seed(result.getRouteProgressMeters());
+        }
+    }
+
+    private void maybeSpeakPeriodicStraightGuidance(GuidanceResult result, NavigationLocation location) {
+        if (tripState != TripState.RETURN_TRAVELLING || result == null || result.getSpeechText() != null) {
+            String reason = tripState != TripState.RETURN_TRAVELLING
+                    ? "trip state " + tripState : "higher priority guidance";
+            logStraightGuidanceDecision(result, location, false, reason);
+            logRealGuidance(result, location, false, reason, null, false);
+            return;
+        }
+
+        double progress = result.getRouteProgressMeters();
+        boolean pendingDecision = returnDecisionTracker.suppressesStraightGuidance();
+        boolean onRoute = result.getRouteStatus() == RouteStatus.ON_ROUTE;
+        boolean poorGps = isPoorGpsForStraightGuidance(location);
+        long now = location != null ? location.getTimestampMillis() : System.currentTimeMillis();
+        boolean eligible = straightGuidanceTracker.shouldPrompt(progress, pendingDecision, onRoute, poorGps, now);
+        if (!eligible) {
+            String reason = straightSuppressionReason(progress, pendingDecision, onRoute, poorGps);
+            logStraightGuidanceDecision(result, location, false, reason);
+            logRealGuidance(result, location, false, reason, null, false);
+            return;
+        }
+
+        double crossedMilestone = straightGuidanceTracker.getNextPromptProgressMetres();
+        String text = straightGuidanceText(result);
+        Log.d(VOICE_TAG, String.format(Locale.US,
+                "SPEECH_EVENT eventId=straight_%.0fm alreadySpoken=false text=%s", crossedMilestone, text));
+        logRealGuidance(result, location, true, null,
+                String.format(Locale.US, "straight_%.0f", crossedMilestone), true);
+        straightGuidanceTracker.markPrompted(now);
+        TrailSpeakBus.speak(text);
+        lastSpokenGuidance = text;
+        logStraightGuidanceDecision(result, location, true, text);
+        Log.d(VOICE_TAG, String.format(Locale.US,
+                "STRAIGHT_PROGRESS progress=%.1f nextMilestone=%.1f crossed=true cooldownReady=true decisionState=%s speech=true",
+                straightGuidanceTracker.getMaxConfirmedProgressMetres(), straightGuidanceTracker.getNextPromptProgressMetres(),
+                returnDecisionTracker.getState()));
+    }
+
+    private void logRealGuidance(GuidanceResult result, NavigationLocation location, boolean eligible,
+                                 String suppressionReason, String eventId, boolean speakRequested) {
+        if (location == null || location.isSimulated()) return;
+        List<GeoPoint> route = getActiveTravelRoute();
+        NavigationEngine.SnapResult raw = navigationEngine.snapToRoute(location.toGeoPoint(), route);
+        Log.d(VOICE_TAG, String.format(Locale.US,
+                "REAL_GUIDANCE lat=%.7f lon=%.7f accuracy=%.1f routeId=%s routePoints=%d snappedSegment=%d rawProgress=%.1f monotonicProgress=%.1f lastStraight=%.1f nextStraight=%.1f eligible=%s decisionState=%s guidance=%s eventId=%s speakRequested=%s speechSuppressed=%s suppression=%s text=%s",
+                location.getLatitude(), location.getLongitude(), location.getAccuracyMeters(), activeRouteId,
+                route.size(), raw.routeIndex, raw.routeDistanceMeters,
+                result != null ? result.getRouteProgressMeters() : Double.NaN,
+                straightGuidanceTracker.getLastPromptProgressMetres(),
+                straightGuidanceTracker.getNextPromptProgressMetres(), eligible,
+                returnDecisionTracker.getState(), eligible ? "PERIODIC_STRAIGHT" : "SILENT",
+                eventId != null ? eventId : "--", speakRequested, !speakRequested,
+                suppressionReason != null ? suppressionReason : "--",
+                eligible ? StraightGuidanceTracker.STRAIGHT_TEXT : "--"));
+    }
+
+    private String straightSuppressionReason(double progress, boolean pendingDecision, boolean onRoute, boolean poorGps) {
+        if (Double.isNaN(progress)) {
+            return "missing route progress";
+        }
+        if (returnDecisionTracker.suppressesStraightGuidance()) {
+            return returnDecisionTracker.getState().name();
+        }
+        if (!onRoute) {
+            return "not on route";
+        }
+        if (poorGps) {
+            return "poor GPS accuracy";
+        }
+        return "delta below interval";
+    }
+
+    private void logStraightGuidanceDecision(GuidanceResult result, NavigationLocation location, boolean eligible, String reasonOrSpeech) {
+        double progress = result != null ? result.getRouteProgressMeters() : Double.NaN;
+        double last = straightGuidanceTracker.getLastPromptProgressMetres();
+        double delta = straightGuidanceTracker.deltaProgressMetres(progress);
+        Log.d(VOICE_TAG, String.format(Locale.US,
+                "RETURN_GUIDANCE provider=%s state=%s progress=%.1f lastPrompt=%.1f delta=%.1f interval=%.1f eligible=%s speech=%s suppression=%s",
+                location != null && location.isSimulated() ? "SIMULATION" : "REAL_GPS",
+                tripState,
+                progress,
+                last,
+                delta,
+                straightGuidanceTracker.getIntervalMetres(),
+                eligible,
+                eligible ? reasonOrSpeech : "--",
+                eligible ? "--" : reasonOrSpeech));
+    }
+
+    private void speakSelectedBranchOnce(String passId, String text) {
+        if (passId == null || passId.equals(lastDecisionSelectionPassId)) {
+            return;
+        }
+        lastDecisionSelectionPassId = passId;
+        Log.d(VOICE_TAG, "DECISION_TRANSITION id=" + passId + " to=SELECTED");
+        Log.d(VOICE_TAG, "SPEECH_EVENT eventId=" + passId + "_selection alreadySpoken=false text=" + text);
+        TrailSpeakBus.speakUrgentlyLatest(text, null);
+    }
+
+    private boolean isPoorGpsForStraightGuidance(NavigationLocation location) {
+        return location != null && !location.isSimulated()
+                && !Float.isNaN(location.getAccuracyMeters())
+                && location.getAccuracyMeters() > NavigationEngine.PRECISE_GUIDANCE_MAX_ACCURACY_METERS;
+    }
+
+    private String straightGuidanceText(GuidanceResult result) {
+        return StraightGuidanceTracker.STRAIGHT_TEXT;
+    }
+
+    private void resetStraightGuidanceProgress() {
+        straightGuidanceTracker.reset();
     }
 
     private void speakNavigationInstruction(GuidanceResult result) {
@@ -2294,11 +2749,15 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         initialReturnRouteIndex = -1;
         hasAnnouncedArrival = false;
         hasSpokenInitialFacing = false;
+        wasOffRoute = false;
+        resetStraightGuidanceProgress();
         resetAlternatePathOffers();
     }
 
     private void resetNavigationState() {
         navigationState = new NavigationState();
+        wasOffRoute = false;
+        resetStraightGuidanceProgress();
         resetAlternatePathOffers();
     }
 
@@ -2555,6 +3014,14 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {
+    }
+
+    @Override
+    protected void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putString(STATE_DECISION_PASS_ID, decisionPanelState.getPendingPassId());
+        outState.putBoolean(STATE_DECISION_MINIMIZED, decisionPanelState.isMinimized());
+        outState.putString(STATE_DECISION_SELECTED_BRANCH, decisionPanelState.getSelectedBranchId());
     }
 
     @Override

@@ -21,7 +21,7 @@ public final class TrailSpeakBus {
         if (appContext == null || text == null || text.isEmpty()) {
             return;
         }
-        GlassesAudioPlayer.speakLatest(appContext, text, null);
+        GlassesAudioPlayer.speak(appContext, text);
     }
 
     public static long speakLatest(String text, GlassesAudioPlayer.SpeechStartListener listener) {

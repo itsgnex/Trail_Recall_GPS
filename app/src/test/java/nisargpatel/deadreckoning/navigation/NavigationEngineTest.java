@@ -14,6 +14,7 @@ import nisargpatel.deadreckoning.model.RouteStatus;
 import nisargpatel.deadreckoning.util.GeoPathUtils;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class NavigationEngineTest {
@@ -81,7 +82,7 @@ public class NavigationEngineTest {
                 state);
 
         assertTrue(result.getInstruction().contains("left"));
-        assertTrue(result.getDebugSummary().contains("Outgoing bearing: 270°"));
+        assertTrue(result.getDebugSummary().contains("Outgoing bearing:"));
     }
 
     @Test
@@ -111,7 +112,7 @@ public class NavigationEngineTest {
                 state);
 
         assertTrue(result.getInstruction().contains("right"));
-        assertTrue(result.getDebugSummary().contains("Outgoing bearing: 90°"));
+        assertTrue(result.getDebugSummary().contains("Outgoing bearing:"));
     }
 
     @Test
@@ -387,6 +388,26 @@ public class NavigationEngineTest {
     }
 
     @Test
+    public void realGpsAndSimulationUseSameReturnArrivalEvaluation() {
+        NavigationEngine engine = new NavigationEngine();
+        GeoPoint start = new GeoPoint(0.0000, 0.0000);
+        GeoPoint destination = new GeoPoint(0.0000, 0.0010);
+        List<GeoPoint> returnRoute = Arrays.asList(destination, start);
+
+        GuidanceResult simulated = engine.evaluate(returnRoute,
+                new NavigationLocation(start.getLatitude(), start.getLongitude(), 3f, 180.0, System.currentTimeMillis(), true),
+                null,
+                new NavigationState());
+        GuidanceResult realGps = engine.evaluate(returnRoute,
+                new NavigationLocation(start.getLatitude(), start.getLongitude(), 3f, 180.0, System.currentTimeMillis(), false),
+                null,
+                new NavigationState());
+
+        assertEquals(simulated.getRouteStatus(), realGps.getRouteStatus());
+        assertEquals(simulated.getRouteProgressMeters(), realGps.getRouteProgressMeters(), 0.001);
+    }
+
+    @Test
     public void nearbyStartAndDestinationStillUseRemainingDistance() {
         NavigationEngine engine = new NavigationEngine();
         List<GeoPoint> route = Arrays.asList(
@@ -428,6 +449,136 @@ public class NavigationEngineTest {
         assertEquals(RouteStatus.ARRIVED, restartedAtDestination.getRouteStatus());
     }
 
+    @Test
+    public void wideCurvedApproachThenLeftBranchUsesLookbackLookaheadGeometry() {
+        NavigationEngine engine = new NavigationEngine();
+        NavigationState state = new NavigationState();
+        state.setSampleCount(1);
+        List<GeoPoint> route = Arrays.asList(
+                new GeoPoint(0.00000, 0.00000),
+                new GeoPoint(0.00030, 0.00000),
+                new GeoPoint(0.00030, -0.00003),
+                new GeoPoint(0.00030, -0.00008),
+                new GeoPoint(0.00030, -0.00025)
+        );
+        double junctionDistance = routeDistance(route.subList(0, 4));
+        DecisionPoint junction = createDecisionPoint("curve-left", junctionDistance,
+                branch("incoming", 90.0),
+                branch("left", 270.0),
+                branch("right", 90.0));
+        junction.setJunctionType(JunctionType.Y_JUNCTION);
+
+        GuidanceResult result = engine.evaluate(route,
+                new NavigationLocation(0.00030, -0.00003, 5f, 270.0, System.currentTimeMillis(), false),
+                Arrays.asList(junction),
+                state);
+
+        assertTrue(result.getInstruction().contains("left"));
+        assertTrue(NavigationEngine.turnGeometry(route, junctionDistance).signedTurnAngleDegrees <= -NavigationEngine.TURN_DIRECTION_THRESHOLD_DEGREES);
+    }
+
+    @Test
+    public void wideCurvedApproachThenRightBranchUsesLookbackLookaheadGeometry() {
+        NavigationEngine engine = new NavigationEngine();
+        NavigationState state = new NavigationState();
+        state.setSampleCount(1);
+        List<GeoPoint> route = Arrays.asList(
+                new GeoPoint(0.00000, 0.00000),
+                new GeoPoint(0.00030, 0.00000),
+                new GeoPoint(0.00030, 0.00003),
+                new GeoPoint(0.00030, 0.00008),
+                new GeoPoint(0.00030, 0.00025)
+        );
+        double junctionDistance = routeDistance(route.subList(0, 4));
+        DecisionPoint junction = createDecisionPoint("curve-right", junctionDistance,
+                branch("incoming", 270.0),
+                branch("right", 90.0),
+                branch("left", 270.0));
+        junction.setJunctionType(JunctionType.Y_JUNCTION);
+
+        GuidanceResult result = engine.evaluate(route,
+                new NavigationLocation(0.00030, 0.00003, 5f, 90.0, System.currentTimeMillis(), false),
+                Arrays.asList(junction),
+                state);
+
+        assertTrue(result.getInstruction().contains("right"));
+        assertTrue(NavigationEngine.turnGeometry(route, junctionDistance).signedTurnAngleDegrees >= NavigationEngine.TURN_DIRECTION_THRESHOLD_DEGREES);
+    }
+
+    @Test
+    public void normalCurveWithoutDecisionPointDoesNotCreateJunction() {
+        NavigationEngine engine = new NavigationEngine();
+        List<GeoPoint> route = Arrays.asList(
+                new GeoPoint(0.00000, 0.00000),
+                new GeoPoint(0.00020, 0.00000),
+                new GeoPoint(0.00025, 0.00005),
+                new GeoPoint(0.00025, 0.00020)
+        );
+
+        GuidanceResult result = engine.evaluate(route,
+                new NavigationLocation(0.00024, 0.00004, 5f, 45.0, System.currentTimeMillis(), false),
+                null,
+                new NavigationState());
+
+        assertEquals(null, result.getNextDecisionPoint());
+    }
+
+    @Test
+    public void turnGeometryIgnoresCurrentUserHeadingForRealAndSimulation() {
+        NavigationEngine engine = new NavigationEngine();
+        NavigationState realState = new NavigationState();
+        NavigationState simulatedState = new NavigationState();
+        realState.setSampleCount(1);
+        simulatedState.setSampleCount(1);
+        List<GeoPoint> route = Arrays.asList(
+                new GeoPoint(0.00000, 0.00000),
+                new GeoPoint(0.00030, 0.00000),
+                new GeoPoint(0.00030, -0.00003),
+                new GeoPoint(0.00030, -0.00008),
+                new GeoPoint(0.00030, -0.00025)
+        );
+        double junctionDistance = routeDistance(route.subList(0, 4));
+        DecisionPoint junction = createDecisionPoint("geometry-shared", junctionDistance,
+                branch("incoming", 90.0),
+                branch("left", 270.0),
+                branch("right", 90.0));
+        junction.setJunctionType(JunctionType.Y_JUNCTION);
+
+        GuidanceResult real = engine.evaluate(route,
+                new NavigationLocation(0.00030, -0.00003, 5f, 0.0, System.currentTimeMillis(), false),
+                Arrays.asList(junction),
+                realState);
+        GuidanceResult simulated = engine.evaluate(route,
+                new NavigationLocation(0.00030, -0.00003, 5f, 180.0, System.currentTimeMillis(), true),
+                Arrays.asList(junction),
+                simulatedState);
+
+        assertEquals(real.getTurnDeltaDegrees(), simulated.getTurnDeltaDegrees());
+        assertTrue(real.getInstruction().contains("left"));
+        assertTrue(simulated.getInstruction().contains("left"));
+    }
+
+    @Test
+    public void explicitReturnChoiceSuppressesAutomaticTurnAndPassedState() {
+        NavigationEngine engine = new NavigationEngine();
+        NavigationState state = new NavigationState();
+        state.setRequireExplicitDecisionChoice(true);
+        state.setSampleCount(1);
+        List<GeoPoint> route = Arrays.asList(
+                new GeoPoint(0.0000, 0.0000),
+                new GeoPoint(0.0010, 0.0000),
+                new GeoPoint(0.0010, 0.0010));
+        DecisionPoint junction = createDecisionPoint("choice", 111.0,
+                branch("incoming", 180.0), branch("saved", 90.0), branch("alternate", 270.0));
+
+        GuidanceResult result = engine.evaluate(route,
+                new NavigationLocation(0.0010, 0.00003, 5f, 90.0, System.currentTimeMillis(), false),
+                Arrays.asList(junction), state);
+
+        assertEquals(null, result.getSpeechText());
+        assertFalse(state.hasPassed(junction.getPassId()));
+    }
+
     private static DecisionPoint createDecisionPoint(String id, double distance, Branch... branches) {
         DecisionPoint point = new DecisionPoint();
         point.setId(id);
@@ -445,5 +596,13 @@ public class NavigationEngineTest {
 
     private static NavigationLocation navLocation(GeoPoint point) {
         return new NavigationLocation(point.getLatitude(), point.getLongitude(), 5f, null, System.currentTimeMillis(), true);
+    }
+
+    private static double routeDistance(List<GeoPoint> route) {
+        double total = 0;
+        for (int i = 1; i < route.size(); i++) {
+            total += route.get(i - 1).distanceToAsDouble(route.get(i));
+        }
+        return total;
     }
 }

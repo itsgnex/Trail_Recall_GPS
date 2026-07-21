@@ -20,6 +20,47 @@ public class AlternativePathEvaluatorTest {
     private final AlternativePathEvaluator evaluator = new AlternativePathEvaluator();
 
     @Test
+    public void savedLeftAndAlternateRightUseIndependentGeometry() {
+        GeoPoint incoming = point(-0.001, 0);
+        GeoPoint decision = point(0, 0);
+        AlternativePathEvaluator.BranchGeometry saved = evaluator.classifyBranchDirection(
+                incoming, decision, point(0, -0.001));
+        AlternativePathEvaluator.BranchGeometry alternate = evaluator.classifyBranchDirection(
+                incoming, decision, point(0, 0.001));
+
+        assertEquals("left", saved.direction);
+        assertEquals("right", alternate.direction);
+        assertTrue(saved.outgoingPoint != alternate.outgoingPoint);
+        assertTrue(evaluator.branchSeparationDegrees(saved, alternate) >= 20.0);
+    }
+
+    @Test
+    public void savedRightAndAlternateLeftUseIndependentGeometry() {
+        GeoPoint incoming = point(-0.001, 0);
+        GeoPoint decision = point(0, 0);
+        AlternativePathEvaluator.BranchGeometry saved = evaluator.classifyBranchDirection(
+                incoming, decision, point(0, 0.001));
+        AlternativePathEvaluator.BranchGeometry alternate = evaluator.classifyBranchDirection(
+                incoming, decision, point(0, -0.001));
+
+        assertEquals("right", saved.direction);
+        assertEquals("left", alternate.direction);
+    }
+
+    @Test
+    public void sameOutgoingGeometryIsNotDistinct() {
+        GeoPoint incoming = point(-0.001, 0);
+        GeoPoint decision = point(0, 0);
+        AlternativePathEvaluator.BranchGeometry saved = evaluator.classifyBranchDirection(
+                incoming, decision, point(0, -0.001));
+        AlternativePathEvaluator.BranchGeometry alternate = evaluator.classifyBranchDirection(
+                incoming, decision, point(0, -0.001));
+
+        assertTrue(evaluator.branchSeparationDegrees(saved, alternate)
+                < AlternativePathEvaluator.MIN_BRANCH_SEPARATION_DEGREES);
+    }
+
+    @Test
     public void yJunctionRecommendedLeftAlternateRight() {
         DecisionPoint junction = junction(branch("2", 270, Branch.RelativeDirection.LEFT),
                 branch("3", 90, Branch.RelativeDirection.RIGHT),

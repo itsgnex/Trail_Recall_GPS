@@ -12,6 +12,7 @@ public class NavigationState {
     private boolean arrived;
     private double lastRouteDistanceMeters = Double.NaN;
     private int sampleCount;
+    private boolean requireExplicitDecisionChoice;
     private final Set<String> warnedJunctionPassIds = new HashSet<>();
     private final Set<String> directedJunctionPassIds = new HashSet<>();
     private final Set<String> passedJunctionPassIds = new HashSet<>();
@@ -70,6 +71,14 @@ public class NavigationState {
 
     public void setSampleCount(int sampleCount) {
         this.sampleCount = sampleCount;
+    }
+
+    public boolean requiresExplicitDecisionChoice() {
+        return requireExplicitDecisionChoice;
+    }
+
+    public void setRequireExplicitDecisionChoice(boolean requireExplicitDecisionChoice) {
+        this.requireExplicitDecisionChoice = requireExplicitDecisionChoice;
     }
 
     public boolean hasWarned(String passId) {

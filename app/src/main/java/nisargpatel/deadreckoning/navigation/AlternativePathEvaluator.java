@@ -32,6 +32,7 @@ public class AlternativePathEvaluator {
     public static final double MAX_ALTERNATE_WALKING_MINUTES = 45.0;
     public static final int MAX_EXPLORED_NODES = 5_000;
     public static final double CACHE_BOUNDARY_MARGIN_METERS = 30.0;
+    public static final double MIN_BRANCH_SEPARATION_DEGREES = 20.0;
 
     private final double walkingSpeedMetersPerSecond;
 
@@ -71,7 +72,7 @@ public class AlternativePathEvaluator {
         if (junction == null || junction.getBranches() == null || travelRoute == null || travelRoute.size() < 2) {
             return null;
         }
-        double routeBearing = GeoPathUtils.bearingAlongRoute(travelRoute, junction.getDistanceAlongRouteMeters() + 0.5);
+        double routeBearing = NavigationEngine.turnGeometry(travelRoute, junction.getDistanceAlongRouteMeters()).outgoingBearingDegrees;
         return closestBranch(junction.getBranches(), routeBearing);
     }
 
@@ -80,10 +81,9 @@ public class AlternativePathEvaluator {
                 || travelRoute == null || travelRoute.size() < 2) {
             return null;
         }
-        double incomingBearing = GeoPathUtils.bearingAlongRoute(travelRoute,
-                Math.max(0, junction.getDistanceAlongRouteMeters() - 0.5));
-        double savedOutgoingBearing = GeoPathUtils.bearingAlongRoute(travelRoute,
-                junction.getDistanceAlongRouteMeters() + 0.5);
+        NavigationEngine.TurnGeometry geometry = NavigationEngine.turnGeometry(travelRoute, junction.getDistanceAlongRouteMeters());
+        double incomingBearing = geometry.incomingBearingDegrees;
+        double savedOutgoingBearing = geometry.outgoingBearingDegrees;
         double savedAngle = GeoPathUtils.signedAngleDelta(savedOutgoingBearing, incomingBearing);
         Branch saved = closestBranch(junction.getBranches(), savedOutgoingBearing);
         Branch incoming = closestBranch(junction.getBranches(), (incomingBearing + 180.0) % 360.0);
@@ -186,8 +186,17 @@ public class AlternativePathEvaluator {
                     ? AlternativePathResult.Status.REACHES_DESTINATION
                     : AlternativePathResult.Status.RECONNECTS_TO_SAVED_ROUTE;
         }
+        List<GeoPoint> evaluatedPath = pathPoints(graph, search.pathNodeIds);
+        BranchGeometry savedGeometry = savedBranchGeometry(junction, travelRoute);
+        BranchGeometry alternateGeometry = alternateBranchGeometry(junction, travelRoute, evaluatedPath);
+        if (savedGeometry == null || alternateGeometry == null
+                || branchSeparationDegrees(savedGeometry, alternateGeometry) < MIN_BRANCH_SEPARATION_DEGREES) {
+            return failure(AlternativePathResult.Status.AMBIGUOUS_BRANCH, alternateBranch, nodeCount,
+                    junctionNodeId, destinationNodeId, "saved and alternate share the same outgoing geometry",
+                    search.exploredNodeCount, search.searchLimitReached, savedRemaining);
+        }
         return new AlternativePathResult(status,
-                branchLabel(alternateBranch),
+                alternateGeometry.direction,
                 search.reachesDestination,
                 search.reconnectsToSavedRoute,
                 search.reconnectProgressMeters,
@@ -202,7 +211,7 @@ public class AlternativePathEvaluator {
                 junctionNodeId,
                 destinationNodeId,
                 search.reconnectNodeId,
-                pathPoints(graph, search.pathNodeIds),
+                evaluatedPath,
                 search.exploredNodeCount,
                 search.searchLimitReached,
                 search.terminalNodeIds,
@@ -321,8 +330,7 @@ public class AlternativePathEvaluator {
     }
 
     private Branch incomingBranch(DecisionPoint junction, List<GeoPoint> travelRoute) {
-        double incomingRouteBearing = GeoPathUtils.bearingAlongRoute(travelRoute,
-                Math.max(0, junction.getDistanceAlongRouteMeters() - 0.5));
+        double incomingRouteBearing = NavigationEngine.turnGeometry(travelRoute, junction.getDistanceAlongRouteMeters()).incomingBearingDegrees;
         double backBearing = (incomingRouteBearing + 180.0) % 360.0;
         return closestBranch(junction.getBranches(), backBearing);
     }
@@ -469,10 +477,68 @@ public class AlternativePathEvaluator {
 
     public String directionLabelForAngle(double angle) {
         double abs = Math.abs(angle);
-        if (abs < 20.0) {
+        if (abs < NavigationEngine.TURN_DIRECTION_THRESHOLD_DEGREES) {
             return "straight";
         }
         return angle < 0 ? "left" : "right";
+    }
+
+    public BranchGeometry savedBranchGeometry(DecisionPoint junction, List<GeoPoint> travelRoute) {
+        if (junction == null || travelRoute == null || travelRoute.size() < 2) return null;
+        NavigationEngine.TurnGeometry geometry = NavigationEngine.turnGeometry(
+                travelRoute, junction.getDistanceAlongRouteMeters());
+        return classifyBranchDirection(geometry.incomingPoint, geometry.decisionPoint, geometry.outgoingPoint);
+    }
+
+    public BranchGeometry alternateBranchGeometry(DecisionPoint junction, List<GeoPoint> travelRoute,
+                                                   List<GeoPoint> evaluatedPath) {
+        if (junction == null || travelRoute == null || travelRoute.size() < 2
+                || evaluatedPath == null || evaluatedPath.isEmpty()) return null;
+        NavigationEngine.TurnGeometry saved = NavigationEngine.turnGeometry(
+                travelRoute, junction.getDistanceAlongRouteMeters());
+        List<GeoPoint> branchRoute = new ArrayList<>();
+        branchRoute.add(saved.decisionPoint);
+        GeoPathUtils.appendUniquePoints(branchRoute, evaluatedPath);
+        GeoPoint outgoing = NavigationEngine.pointAlongRoute(
+                branchRoute, NavigationEngine.TURN_GEOMETRY_LOOKAHEAD_METRES);
+        return classifyBranchDirection(saved.incomingPoint, saved.decisionPoint, outgoing);
+    }
+
+    public BranchGeometry classifyBranchDirection(GeoPoint incoming, GeoPoint decision, GeoPoint outgoing) {
+        if (incoming == null || decision == null || outgoing == null) return null;
+        double incomingBearing = GeoPathUtils.bearingBetween(incoming, decision);
+        double outgoingBearing = GeoPathUtils.bearingBetween(decision, outgoing);
+        double angle = GeoPathUtils.signedAngleDelta(outgoingBearing, incomingBearing);
+        return new BranchGeometry(incoming, decision, outgoing, incomingBearing, outgoingBearing,
+                angle, directionLabelForAngle(angle));
+    }
+
+    public double branchSeparationDegrees(BranchGeometry saved, BranchGeometry alternate) {
+        if (saved == null || alternate == null) return 0;
+        return Math.abs(GeoPathUtils.signedAngleDelta(
+                alternate.outgoingBearingDegrees, saved.outgoingBearingDegrees));
+    }
+
+    public static final class BranchGeometry {
+        public final GeoPoint incomingPoint;
+        public final GeoPoint decisionPoint;
+        public final GeoPoint outgoingPoint;
+        public final double incomingBearingDegrees;
+        public final double outgoingBearingDegrees;
+        public final double signedAngleDegrees;
+        public final String direction;
+
+        BranchGeometry(GeoPoint incomingPoint, GeoPoint decisionPoint, GeoPoint outgoingPoint,
+                       double incomingBearingDegrees, double outgoingBearingDegrees,
+                       double signedAngleDegrees, String direction) {
+            this.incomingPoint = incomingPoint;
+            this.decisionPoint = decisionPoint;
+            this.outgoingPoint = outgoingPoint;
+            this.incomingBearingDegrees = incomingBearingDegrees;
+            this.outgoingBearingDegrees = outgoingBearingDegrees;
+            this.signedAngleDegrees = signedAngleDegrees;
+            this.direction = direction;
+        }
     }
 
     private double minutes(double meters) {

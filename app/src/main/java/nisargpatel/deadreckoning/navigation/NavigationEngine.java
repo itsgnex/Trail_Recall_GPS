@@ -30,6 +30,9 @@ public class NavigationEngine {
     public static final double PRECISE_GUIDANCE_MAX_ACCURACY_METERS = 25.0;
     public static final double ROUTE_END_THRESHOLD_METERS = 8.0;
     public static final double BRANCH_MATCH_TOLERANCE_DEGREES = 35.0;
+    public static final double TURN_GEOMETRY_LOOKBACK_METRES = 15.0;
+    public static final double TURN_GEOMETRY_LOOKAHEAD_METRES = 15.0;
+    public static final double TURN_DIRECTION_THRESHOLD_DEGREES = 25.0;
     private static final double CLEAR_JUNCTION_BRANCH_MATCH_TOLERANCE_DEGREES = 50.0;
     private static final double JUNCTION_LOOKAHEAD_METERS = 0.5;
 
@@ -73,7 +76,7 @@ public class NavigationEngine {
             routeStatus = RouteStatus.ON_ROUTE;
             if (nextDecisionPoint != null) {
                 nextDecisionDistance = Math.max(0, nextDecisionPoint.getDistanceAlongRouteMeters() - progressMeters);
-                branchMatch = matchBranch(nextDecisionPoint, travelRoute, snap.routeBearingDegrees);
+                branchMatch = matchBranch(nextDecisionPoint, travelRoute);
                 junctionInstruction = chooseJunctionInstruction(nextDecisionPoint, nextDecisionDistance, branchMatch,
                         hasMovementHistory, state, location, directionThreshold);
                 instruction = junctionInstruction.instruction;
@@ -175,6 +178,11 @@ public class NavigationEngine {
         boolean directionAlreadySpoken = state != null && state.hasDirected(passId);
         boolean junctionPassed = state != null && state.hasPassed(passId);
 
+        if (state != null && state.requiresExplicitDecisionChoice() && isChoiceDecision(point)) {
+            return new JunctionInstruction(null, null, null, "explicit branch choice required",
+                    warningAlreadySpoken, directionAlreadySpoken, false);
+        }
+
         if (junctionPassed || distance <= JUNCTION_PASSED_MARGIN_METERS) {
             if (state != null) {
                 state.markPassed(passId);
@@ -271,15 +279,20 @@ public class NavigationEngine {
             return;
         }
         for (DecisionPoint point : decisionPoints) {
-            if (point != null && point.getDistanceAlongRouteMeters() < routeProgressMeters - JUNCTION_PASSED_MARGIN_METERS) {
+            if (point != null && !(state.requiresExplicitDecisionChoice() && isChoiceDecision(point))
+                    && point.getDistanceAlongRouteMeters() < routeProgressMeters - JUNCTION_PASSED_MARGIN_METERS) {
                 state.markPassed(passId(point));
             }
         }
     }
 
-    private Branch.RelativeDirection directionForDelta(double delta) {
+    private boolean isChoiceDecision(DecisionPoint point) {
+        return point != null && point.getBranches() != null && point.getBranches().size() >= 3;
+    }
+
+    public static Branch.RelativeDirection directionForTurnAngle(double delta) {
         double abs = Math.abs(delta);
-        if (abs < 20) {
+        if (abs < TURN_DIRECTION_THRESHOLD_DEGREES) {
             return Branch.RelativeDirection.STRAIGHT;
         }
         if (abs > 150) {
@@ -289,6 +302,10 @@ public class NavigationEngine {
             return abs < 45 ? Branch.RelativeDirection.SLIGHT_LEFT : Branch.RelativeDirection.LEFT;
         }
         return abs < 45 ? Branch.RelativeDirection.SLIGHT_RIGHT : Branch.RelativeDirection.RIGHT;
+    }
+
+    private Branch.RelativeDirection directionForDelta(double delta) {
+        return directionForTurnAngle(delta);
     }
 
     private DecisionPoint findNextDecisionPoint(List<DecisionPoint> decisionPoints, double routeDistanceMeters) {
@@ -323,12 +340,14 @@ public class NavigationEngine {
         return total;
     }
 
-    private BranchMatch matchBranch(DecisionPoint point, List<GeoPoint> travelRoute, double incomingBearingDegrees) {
+    private BranchMatch matchBranch(DecisionPoint point, List<GeoPoint> travelRoute) {
         if (point == null || point.getBranches() == null || point.getBranches().isEmpty()) {
             return null;
         }
 
-        double outgoingBearing = GeoPathUtils.bearingAlongRoute(travelRoute, point.getDistanceAlongRouteMeters() + JUNCTION_LOOKAHEAD_METERS);
+        TurnGeometry geometry = turnGeometry(travelRoute, point.getDistanceAlongRouteMeters());
+        double incomingBearing = geometry.incomingBearingDegrees;
+        double outgoingBearing = geometry.outgoingBearingDegrees;
         Branch selectedBranch = null;
         double selectedDelta = Double.MAX_VALUE;
         for (Branch branch : point.getBranches()) {
@@ -339,13 +358,50 @@ public class NavigationEngine {
             }
         }
 
-        double turnDelta = GeoPathUtils.signedAngleDelta(outgoingBearing, incomingBearingDegrees);
+        double turnDelta = GeoPathUtils.signedAngleDelta(outgoingBearing, incomingBearing);
         Branch.RelativeDirection direction = selectedBranch != null
                 ? directionForDelta(turnDelta)
                 : Branch.RelativeDirection.UNKNOWN;
         double tolerance = branchMatchToleranceDegrees(point);
         boolean confident = selectedBranch != null && selectedDelta <= tolerance;
-        return new BranchMatch(selectedBranch, outgoingBearing, turnDelta, selectedDelta, direction, confident, tolerance);
+        return new BranchMatch(selectedBranch, incomingBearing, outgoingBearing, turnDelta, selectedDelta, direction, confident, tolerance);
+    }
+
+    public static TurnGeometry turnGeometry(List<GeoPoint> route, double decisionProgressMeters) {
+        GeoPoint decision = pointAlongRoute(route, decisionProgressMeters);
+        GeoPoint incoming = pointAlongRoute(route, Math.max(0, decisionProgressMeters - TURN_GEOMETRY_LOOKBACK_METRES));
+        GeoPoint outgoing = pointAlongRoute(route, decisionProgressMeters + TURN_GEOMETRY_LOOKAHEAD_METRES);
+        double incomingBearing = GeoPathUtils.bearingBetween(incoming, decision);
+        double outgoingBearing = GeoPathUtils.bearingBetween(decision, outgoing);
+        double angle = GeoPathUtils.signedAngleDelta(outgoingBearing, incomingBearing);
+        return new TurnGeometry(incoming, decision, outgoing, incomingBearing, outgoingBearing, angle);
+    }
+
+    public static GeoPoint pointAlongRoute(List<GeoPoint> route, double targetDistanceMeters) {
+        if (route == null || route.isEmpty()) {
+            return null;
+        }
+        if (route.size() == 1 || targetDistanceMeters <= 0) {
+            return route.get(0);
+        }
+        double travelled = 0;
+        for (int i = 1; i < route.size(); i++) {
+            GeoPoint start = route.get(i - 1);
+            GeoPoint end = route.get(i);
+            double segment = start.distanceToAsDouble(end);
+            if (travelled + segment >= targetDistanceMeters) {
+                double fraction = segment == 0 ? 0 : (targetDistanceMeters - travelled) / segment;
+                return interpolate(start, end, Math.max(0, Math.min(1, fraction)));
+            }
+            travelled += segment;
+        }
+        return route.get(route.size() - 1);
+    }
+
+    private static GeoPoint interpolate(GeoPoint start, GeoPoint end, double fraction) {
+        return new GeoPoint(
+                start.getLatitude() + (end.getLatitude() - start.getLatitude()) * fraction,
+                start.getLongitude() + (end.getLongitude() - start.getLongitude()) * fraction);
     }
 
     private double branchMatchToleranceDegrees(DecisionPoint point) {
@@ -384,7 +440,8 @@ public class NavigationEngine {
                 ? String.format(Locale.US, "%s %.0f°", match.selectedBranch.getNodeId(), match.selectedBranch.getBearing())
                 : "--";
         String outgoing = match != null ? String.format(Locale.US, "%.0f°", match.outgoingBearingDegrees) : "--";
-        String incoming = String.format(Locale.US, "%.0f°", snap.routeBearingDegrees);
+        String incoming = match != null ? String.format(Locale.US, "%.0f°", match.incomingBearingDegrees)
+                : String.format(Locale.US, "%.0f°", snap.routeBearingDegrees);
         String delta = match != null ? String.format(Locale.US, "%.0f°", match.turnDeltaDegrees) : "--";
         String confidence = match != null && match.confident ? "HIGH" : "LOW";
         String reason = fallbackReason != null ? fallbackReason
@@ -492,6 +549,7 @@ public class NavigationEngine {
 
     private static final class BranchMatch {
         final Branch selectedBranch;
+        final double incomingBearingDegrees;
         final double outgoingBearingDegrees;
         final double turnDeltaDegrees;
         final double deltaToOutgoingDegrees;
@@ -499,9 +557,10 @@ public class NavigationEngine {
         final boolean confident;
         final double toleranceDegrees;
 
-        BranchMatch(Branch selectedBranch, double outgoingBearingDegrees, double turnDeltaDegrees, double deltaToOutgoingDegrees,
+        BranchMatch(Branch selectedBranch, double incomingBearingDegrees, double outgoingBearingDegrees, double turnDeltaDegrees, double deltaToOutgoingDegrees,
                     Branch.RelativeDirection direction, boolean confident, double toleranceDegrees) {
             this.selectedBranch = selectedBranch;
+            this.incomingBearingDegrees = incomingBearingDegrees;
             this.outgoingBearingDegrees = outgoingBearingDegrees;
             this.turnDeltaDegrees = turnDeltaDegrees;
             this.deltaToOutgoingDegrees = deltaToOutgoingDegrees;
@@ -529,6 +588,25 @@ public class NavigationEngine {
             this.warningAlreadySpoken = warningAlreadySpoken;
             this.directionAlreadySpoken = directionAlreadySpoken;
             this.junctionPassed = junctionPassed;
+        }
+    }
+
+    public static final class TurnGeometry {
+        public final GeoPoint incomingPoint;
+        public final GeoPoint decisionPoint;
+        public final GeoPoint outgoingPoint;
+        public final double incomingBearingDegrees;
+        public final double outgoingBearingDegrees;
+        public final double signedTurnAngleDegrees;
+
+        TurnGeometry(GeoPoint incomingPoint, GeoPoint decisionPoint, GeoPoint outgoingPoint,
+                     double incomingBearingDegrees, double outgoingBearingDegrees, double signedTurnAngleDegrees) {
+            this.incomingPoint = incomingPoint;
+            this.decisionPoint = decisionPoint;
+            this.outgoingPoint = outgoingPoint;
+            this.incomingBearingDegrees = incomingBearingDegrees;
+            this.outgoingBearingDegrees = outgoingBearingDegrees;
+            this.signedTurnAngleDegrees = signedTurnAngleDegrees;
         }
     }
 

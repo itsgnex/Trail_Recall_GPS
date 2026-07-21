@@ -46,6 +46,20 @@ public class TripTest {
     }
 
     @Test
+    public void gsonRoundTrip_preservesGpsPointMetadata() {
+        Trip trip = new Trip("Metadata");
+        trip.addPoint(new GeoPoint(12.345678, 98.765432), 1234L, 6.5f, 91.0, "REAL_GPS");
+
+        Gson gson = TripJson.createGson();
+        Trip restored = gson.fromJson(gson.toJson(trip), Trip.class);
+
+        assertEquals(1234L, (long) restored.getPathTimestamps().get(0));
+        assertEquals(6.5f, restored.getPathAccuracies().get(0), 0.001f);
+        assertEquals(91.0, restored.getPathHeadings().get(0), 0.001);
+        assertEquals("REAL_GPS", restored.getPathSources().get(0));
+    }
+
+    @Test
     public void hasNavigableRoute_requiresRecordedPath_notEndpointFallback() {
         Trip trip = new Trip("Endpoints only");
         trip.setStartLatitude(33.0);

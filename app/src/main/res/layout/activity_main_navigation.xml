@@ -145,63 +145,127 @@
                     android:orientation="vertical"
                     android:visibility="gone">
 
-                    <TextView
-                        android:id="@+id/textAlternatePrompt"
+                    <LinearLayout
+                        android:id="@+id/layoutAlternateCompact"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:textSize="13sp" />
+                        android:orientation="vertical"
+                        android:padding="8dp"
+                        android:visibility="gone">
 
-                    <TextView
-                        android:id="@+id/textAlternateResult"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textSize="13sp"
-                        android:textStyle="bold"
-                        android:visibility="gone" />
+                        <TextView
+                            android:id="@+id/textAlternateCompactTitle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Decision point"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/textAlternateCompactDetails"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:text="Junction: -- · Recommended: --"
+                            android:textSize="14sp" />
+
+                        <Button
+                            android:id="@+id/buttonAlternateExpand"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:minHeight="44dp"
+                            android:text="Expand"
+                            android:textSize="14sp" />
+                    </LinearLayout>
 
                     <LinearLayout
-                        android:id="@+id/layoutAlternateButtons"
+                        android:id="@+id/layoutAlternateExpanded"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
                         android:orientation="vertical">
 
                         <Button
-                            android:id="@+id/buttonAlternatePrimary"
+                            android:id="@+id/buttonAlternateMinimize"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:minHeight="36dp"
-                            android:text="Check path"
-                            android:textSize="12sp" />
+                            android:minHeight="44dp"
+                            android:text="Minimize"
+                            android:textSize="14sp" />
 
-                        <Button
-                            android:id="@+id/buttonAlternateSecondary"
+                        <androidx.core.widget.NestedScrollView
+                            android:id="@+id/scrollAlternateExpanded"
                             android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:minHeight="36dp"
-                            android:text="Check path"
-                            android:textSize="12sp"
-                            android:visibility="gone" />
+                            android:layout_height="0dp"
+                            android:layout_weight="1"
+                            android:fillViewport="false">
 
-                        <Button
-                            android:id="@+id/buttonAlternateRepeat"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:minHeight="36dp"
-                            android:text="REPEAT"
-                            android:textSize="12sp" />
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:orientation="vertical">
 
-                        <Button
-                            android:id="@+id/buttonAlternateNotNow"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:minHeight="36dp"
-                            android:text="Not now"
-                            android:textSize="12sp" />
+                                <TextView
+                                    android:id="@+id/textAlternatePrompt"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:textSize="13sp" />
+
+                                <TextView
+                                    android:id="@+id/textAlternateResult"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="4dp"
+                                    android:textSize="13sp"
+                                    android:textStyle="bold"
+                                    android:visibility="gone" />
+
+                                <LinearLayout
+                                    android:id="@+id/layoutAlternateButtons"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="6dp"
+                                    android:orientation="vertical">
+
+                                    <Button
+                                        android:id="@+id/buttonAlternatePrimary"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:minHeight="44dp"
+                                        android:text="Check path"
+                                        android:textSize="12sp" />
+
+                                    <Button
+                                        android:id="@+id/buttonAlternateSecondary"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="4dp"
+                                        android:minHeight="44dp"
+                                        android:text="Check path"
+                                        android:textSize="12sp"
+                                        android:visibility="gone" />
+
+                                    <Button
+                                        android:id="@+id/buttonAlternateRepeat"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="4dp"
+                                        android:minHeight="44dp"
+                                        android:text="REPEAT"
+                                        android:textSize="12sp" />
+
+                                    <Button
+                                        android:id="@+id/buttonAlternateNotNow"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="wrap_content"
+                                        android:layout_marginTop="4dp"
+                                        android:minHeight="44dp"
+                                        android:text="Not now"
+                                        android:textSize="12sp" />
+
+                                </LinearLayout>
+                            </LinearLayout>
+                        </androidx.core.widget.NestedScrollView>
 
                     </LinearLayout>
                 </LinearLayout>
