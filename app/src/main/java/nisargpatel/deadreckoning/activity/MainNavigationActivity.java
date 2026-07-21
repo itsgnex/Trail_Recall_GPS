@@ -61,6 +61,8 @@ import nisargpatel.deadreckoning.model.Branch;
 import nisargpatel.deadreckoning.model.DecisionPoint;
 import nisargpatel.deadreckoning.model.DeveloperRoute;
 import nisargpatel.deadreckoning.model.RouteBoundingBox;
+import nisargpatel.deadreckoning.model.RouteContextDescription;
+import nisargpatel.deadreckoning.model.RouteContextFeature;
 import nisargpatel.deadreckoning.model.RouteStatus;
 import nisargpatel.deadreckoning.model.Trip;
 import nisargpatel.deadreckoning.navigation.AlternativePathEvaluator;
@@ -73,6 +75,7 @@ import nisargpatel.deadreckoning.navigation.NavigationMode;
 import nisargpatel.deadreckoning.navigation.NavigationState;
 import nisargpatel.deadreckoning.navigation.RealGpsLocationProvider;
 import nisargpatel.deadreckoning.navigation.ReturnDecisionOptions;
+import nisargpatel.deadreckoning.navigation.RouteContextExtractor;
 import nisargpatel.deadreckoning.navigation.SimulationLocationProvider;
 import nisargpatel.deadreckoning.navigation.TripState;
 import nisargpatel.deadreckoning.sensor.DeadReckoningEngine;
@@ -80,6 +83,7 @@ import nisargpatel.deadreckoning.sensor.PreciseHeadingEstimator;
 import nisargpatel.deadreckoning.storage.DeveloperRouteStorage;
 import nisargpatel.deadreckoning.storage.OsmCacheManager;
 import nisargpatel.deadreckoning.storage.OsmCacheManager.OsmSnapshot;
+import nisargpatel.deadreckoning.storage.OsmCacheManager.SemanticSnapshot;
 import nisargpatel.deadreckoning.storage.OsmJunctionDetector;
 import nisargpatel.deadreckoning.storage.SimulationRouteLoader;
 import nisargpatel.deadreckoning.storage.TripStorage;
@@ -195,14 +199,19 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private String latestDiagnosticsText = "Diagnostics will appear after the next navigation update.";
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AlternativePathEvaluator alternativePathEvaluator = new AlternativePathEvaluator();
+    private final RouteContextExtractor routeContextExtractor = new RouteContextExtractor();
     private final ExecutorService alternatePathExecutor = Executors.newSingleThreadExecutor();
     private final Map<String, AlternativeOfferState> alternateOfferStates = new HashMap<>();
     private final Map<String, AlternativePathResult> alternatePathCache = new HashMap<>();
+    private final Map<String, RouteContextDescription> alternateContextCache = new HashMap<>();
     private String currentAlternatePassId = null;
     private DecisionPoint currentAlternateJunction;
     private Branch currentAlternateBranch;
     private String currentJunctionQuestion;
     private String latestAlternateDiagnostics = "Alternate path: not offered";
+    private RouteContextDescription currentAlternateContextDescription = null;
+    private String currentAlternateSpokenDescription = null;
+    private String latestSemanticContextCacheStatus = "--";
     private int alternateSearchGeneration = 0;
     private int simulationCycleId = 0;
 
@@ -1377,6 +1386,15 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
         buttonAlternateNotNow.setText("STAY ON SAVED PATH");
         buttonAlternateNotNow.setEnabled(state != AlternativeOfferState.CALCULATING);
+        buttonAlternateNotNow.setOnClickListener(v -> declineAlternateOffer());
+        if (buttonAlternateRepeat != null) {
+            buttonAlternateRepeat.setText("REPEAT");
+            buttonAlternateRepeat.setOnClickListener(v -> {
+                if (currentJunctionQuestion != null) {
+                    TrailSpeakBus.speakUrgentlyLatest(currentJunctionQuestion, null);
+                }
+            });
+        }
     }
 
     private void configureAlternateButton(Button button, DecisionPoint junction, Branch branch, ReturnDecisionOptions options) {
@@ -1395,6 +1413,9 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
         currentAlternateJunction = junction;
         currentAlternateBranch = branch;
+        currentAlternateContextDescription = null;
+        currentAlternateSpokenDescription = null;
+        latestSemanticContextCacheStatus = "--";
         String passId = passId(junction);
         String cacheKey = alternateCacheKey(junction, branch);
         AlternativePathResult cached = alternatePathCache.get(cacheKey);
@@ -1525,6 +1546,8 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void showAlternateResult(String passId, AlternativePathResult result) {
+        String contextKey = alternateContextCacheKey(passId, currentAlternateBranch, result);
+        currentAlternateContextDescription = alternateContextCache.get(contextKey);
         alternateOfferStates.put(passId, AlternativeOfferState.ANSWERED);
         if (layoutAlternatePath != null) {
             layoutAlternatePath.setVisibility(View.VISIBLE);
@@ -1534,14 +1557,13 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         }
         if (textAlternateResult != null) {
             textAlternateResult.setVisibility(View.VISIBLE);
-            textAlternateResult.setText(alternateResultText(result));
+            textAlternateResult.setText(alternateResultText(result, currentAlternateContextDescription));
         }
         latestAlternateDiagnostics = diagnosticsForAlternate(passId, null, result, result.getReason());
-        TrailSpeakBus.speakUrgentlyLatest(alternateResultText(result), null);
+        TrailSpeakBus.speakUrgentlyLatest(alternateResultText(result, null), null);
         if (buttonAlternatePrimary != null) {
             ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
-            String saved = options != null ? options.getSavedDirection() : alternativePathEvaluator.recommendedLabel(currentAlternateJunction, getActiveTravelRoute());
-            buttonAlternatePrimary.setText(String.format(Locale.US, "TAKE %s - SAVED", saved.toUpperCase(Locale.US)));
+            buttonAlternatePrimary.setText("TAKE SAVED PATH");
             buttonAlternatePrimary.setEnabled(true);
             buttonAlternatePrimary.setOnClickListener(v -> chooseSavedPath());
         }
@@ -1551,11 +1573,68 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             String alternate = options != null ? options.getAlternateDirection() : result.getBranchDirection();
             buttonAlternateSecondary.setVisibility(View.VISIBLE);
             buttonAlternateSecondary.setText(usable
-                    ? String.format(Locale.US, "TAKE %s - ALTERNATE", alternate.toUpperCase(Locale.US))
+                    ? String.format(Locale.US, "TAKE %s", alternate.toUpperCase(Locale.US))
                     : "ALTERNATE UNAVAILABLE");
             buttonAlternateSecondary.setEnabled(usable);
             buttonAlternateSecondary.setOnClickListener(v -> chooseAlternatePath(result));
         }
+        if (buttonAlternateRepeat != null) {
+            buttonAlternateRepeat.setText("HEAR DESCRIPTION");
+            buttonAlternateRepeat.setOnClickListener(v -> speakAlternateContextDescription(result));
+        }
+        if (buttonAlternateNotNow != null) {
+            buttonAlternateNotNow.setText("REPEAT");
+            buttonAlternateNotNow.setOnClickListener(v -> TrailSpeakBus.speakUrgentlyLatest(alternateResultText(result, currentAlternateContextDescription), null));
+        }
+        if (!result.getPathPoints().isEmpty() && (result.isReachesDestination() || result.isReconnectsToSavedRoute())
+                && currentAlternateContextDescription == null) {
+            startRouteContextSearch(passId, currentAlternateBranch, result, contextKey, alternateSearchGeneration);
+        }
+    }
+
+    private void startRouteContextSearch(String passId,
+                                         Branch branch,
+                                         AlternativePathResult result,
+                                         String contextKey,
+                                         int generation) {
+        if (textAlternateResult != null) {
+            textAlternateResult.setText(alternateResultText(result, null) + "\n\nRoute context:\n- Loading route context...");
+        }
+        alternatePathExecutor.execute(() -> {
+            SemanticSnapshot snapshot = osmCacheManager != null
+                    ? osmCacheManager.loadSemanticContextSnapshot(contextKey, result.getPathPoints(), null)
+                    : null;
+            RouteContextDescription context = snapshot != null
+                    ? routeContextExtractor.extract(result.getPathPoints(), snapshot.rawJson, getActiveTravelRoute(),
+                    startPosition, result.isReconnectsToSavedRoute() && !result.getPathPoints().isEmpty()
+                            ? result.getPathPoints().get(result.getPathPoints().size() - 1) : null)
+                    : routeContextExtractor.extract(result.getPathPoints(), null, getActiveTravelRoute(), startPosition, null);
+            if (snapshot != null) {
+                context.setContextBounds(snapshot.bounds);
+            }
+            latestSemanticContextCacheStatus = snapshot != null ? "present" : "missing";
+            mainHandler.post(() -> {
+                if (generation != alternateSearchGeneration || !passId.equals(currentAlternatePassId)
+                        || alternateOfferStates.get(passId) == AlternativeOfferState.PASSED) {
+                    latestAlternateDiagnostics = diagnosticsForAlternate(passId, branch, result, "stale context result ignored");
+                    return;
+                }
+                alternateContextCache.put(contextKey, context);
+                currentAlternateContextDescription = context;
+                currentAlternateSpokenDescription = spokenContextText(result, context);
+                if (textAlternateResult != null) {
+                    textAlternateResult.setText(alternateResultText(result, context));
+                }
+                latestAlternateDiagnostics = diagnosticsForAlternate(passId, branch, result, result.getReason());
+            });
+        });
+    }
+
+    private void speakAlternateContextDescription(AlternativePathResult result) {
+        String text = currentAlternateSpokenDescription != null
+                ? currentAlternateSpokenDescription
+                : spokenContextText(result, currentAlternateContextDescription);
+        TrailSpeakBus.speak(text);
     }
 
     private void chooseAlternatePath(AlternativePathResult result) {
@@ -1592,6 +1671,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private String alternateResultText(AlternativePathResult result) {
+        return alternateResultText(result, null);
+    }
+
+    private String alternateResultText(AlternativePathResult result, RouteContextDescription context) {
         ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
         String branch = options != null ? options.getAlternateDirection()
                 : result.getBranchDirection() != null ? result.getBranchDirection() : "other";
@@ -1599,12 +1682,14 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 && (result.isReachesDestination() || result.isReconnectsToSavedRoute())) {
             String recommended = options != null ? options.getSavedDirection()
                     : alternativePathEvaluator.recommendedLabel(currentAlternateJunction, getActiveTravelRoute());
-            return String.format(Locale.US,
-                    "The %s path is the way you came and takes about %.0f minutes to the start. "
-                            + "The %s path also reaches the start and takes about %.0f minutes. Which way would you like to go?",
-                    recommended, Math.max(1, result.getSavedRemainingDistanceMeters()
-                            / AlternativePathEvaluator.DEFAULT_WALKING_SPEED_METERS_PER_SECOND / 60.0),
-                    branch, Math.max(1, result.getEstimatedMinutes()));
+            String text = String.format(Locale.US,
+                    "Alternative:\n%s\n\nTime to START:\nAbout %.0f minutes\n\nSaved path:\n%s, about %.0f minutes",
+                    branch.toUpperCase(Locale.US),
+                    Math.max(1, result.getEstimatedMinutes()),
+                    recommended.toUpperCase(Locale.US),
+                    Math.max(1, result.getSavedRemainingDistanceMeters()
+                            / AlternativePathEvaluator.DEFAULT_WALKING_SPEED_METERS_PER_SECOND / 60.0));
+            return text + "\n\nRoute context:\n" + contextBullets(context);
         }
         if (result.getStatus() == AlternativePathResult.Status.REACHES_DESTINATION) {
             return String.format(Locale.US,
@@ -1644,6 +1729,27 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         return String.format(Locale.US,
                 "I cannot confirm where the %s path goes. Stay on the saved route.",
                 branch);
+    }
+
+    private String contextBullets(RouteContextDescription context) {
+        List<String> lines = routeContextExtractor.bulletLines(context);
+        StringBuilder builder = new StringBuilder();
+        for (String line : lines) {
+            builder.append("- ").append(line).append("\n");
+        }
+        return builder.toString().trim();
+    }
+
+    private String spokenContextText(AlternativePathResult result, RouteContextDescription context) {
+        ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
+        String branch = options != null ? options.getAlternateDirection()
+                : result != null && result.getBranchDirection() != null ? result.getBranchDirection() : "alternate";
+        double minutes = result != null ? Math.max(1, result.getEstimatedMinutes()) : 1;
+        String summary = context != null && context.getSummaryText() != null
+                ? context.getSummaryText()
+                : "Detailed landmark information is unavailable for part of the route.";
+        return String.format(Locale.US, "The %s path takes about %.0f minutes. It %s",
+                branch, minutes, summary.substring(0, 1).toLowerCase(Locale.US) + summary.substring(1));
     }
 
     private void declineAlternateOffer() {
@@ -1691,6 +1797,9 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         currentAlternateJunction = null;
         currentAlternateBranch = null;
         currentJunctionQuestion = null;
+        currentAlternateContextDescription = null;
+        currentAlternateSpokenDescription = null;
+        latestSemanticContextCacheStatus = "--";
         alternateSearchGeneration++;
         latestAlternateDiagnostics = "Alternate path: not offered";
         hideAlternatePathCard();
@@ -1704,10 +1813,19 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 navigationMode() + ":osm" + activeOsmExpansionLevel);
     }
 
+    private String alternateContextCacheKey(String passId, Branch branch, AlternativePathResult result) {
+        return String.format(Locale.US, "%s:%s:%s:ctx:v%d:n%d",
+                activeRouteId,
+                passId != null ? passId : "none",
+                branch != null ? branch.getNodeId() : result != null ? result.getStartNodeId() : "none",
+                OsmCacheManager.CACHE_VERSION,
+                result != null ? result.getGraphNodeCount() : 0);
+    }
+
     private String diagnosticsForAlternate(String passId, Branch branch, AlternativePathResult result, String reason) {
         ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
         return String.format(Locale.US,
-                "Alternate path\nJunction pass ID: %s\nNavigation mode: %s\nTarget: START\nSaved branch ID: %s\nAlternate branch ID: %s\nIncoming bearing: %s\nSaved outgoing bearing: %s\nSigned angle: %s\nSaved direction: %s\nAlternate direction: %s\nUI recommendation: %s\nVoice recommendation: %s\nSelected alternate branch: %s\nForced first edge: %s -> %s\nPath search started: yes\nOriginal cache bounds: %s\nExpansion level: %d\nExpansion attempt count: %d\nExpanded fetch result: %s\nGraph nodes before expansion: %d\nGraph nodes after expansion: %d\nGraph node count: %d\nExplored node count: %d\nTerminal node IDs: %s\nNearest boundary distance: %s\nCache-boundary detected: %s\nStart node: %s\nTarget node: %s\nReconnect node: %s\nSaved remaining distance: %s\nAlternate route distance: %s\nExtra distance: %s\nAlternate total minutes: %s\nExtra minutes: %s\nSearch limit reached: %s\nFinal result status: %s\nFailure reason: %s",
+                "Alternate path\nJunction pass ID: %s\nNavigation mode: %s\nTarget: START\nSaved branch ID: %s\nAlternate branch ID: %s\nIncoming bearing: %s\nSaved outgoing bearing: %s\nSigned angle: %s\nSaved direction: %s\nAlternate direction: %s\nUI recommendation: %s\nVoice recommendation: %s\nSelected alternate branch: %s\nForced first edge: %s -> %s\nPath search started: yes\nOriginal cache bounds: %s\nExpansion level: %d\nExpansion attempt count: %d\nExpanded fetch result: %s\nGraph nodes before expansion: %d\nGraph nodes after expansion: %d\nGraph node count: %d\nExplored node count: %d\nTerminal node IDs: %s\nNearest boundary distance: %s\nCache-boundary detected: %s\nStart node: %s\nTarget node: %s\nReconnect node: %s\nSaved remaining distance: %s\nAlternate route distance: %s\nExtra distance: %s\nAlternate total minutes: %s\nExtra minutes: %s\nSearch limit reached: %s\nFinal result status: %s\nFailure reason: %s\n\nRoute context\nSemantic context cache present: %s\nContext bounding box: %s\nSemantic feature count: %d\nMatched feature count: %d\nIgnored feature count: %d\nSelected features:\n%s\nSummary text: %s\nData coverage status: %s",
                 passId,
                 navigationMode(),
                 options != null ? options.getSavedBranchId() : "--",
@@ -1743,7 +1861,33 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                 Double.isNaN(result.getExtraMinutes()) ? "--" : String.format(Locale.US, "%.1f", result.getExtraMinutes()),
                 result.isSearchLimitReached() ? "yes" : "no",
                 result.getStatus(),
-                reason != null ? reason : "--");
+                reason != null ? reason : "--",
+                "present".equals(latestSemanticContextCacheStatus) ? "yes" : "no",
+                currentAlternateContextDescription != null ? formatBounds(currentAlternateContextDescription.getContextBounds()) : "--",
+                currentAlternateContextDescription != null ? currentAlternateContextDescription.getSemanticFeatureCount() : 0,
+                currentAlternateContextDescription != null ? currentAlternateContextDescription.getMatchedFeatureCount() : 0,
+                currentAlternateContextDescription != null ? currentAlternateContextDescription.getIgnoredFeatureCount() : 0,
+                routeContextDiagnostics(currentAlternateContextDescription),
+                currentAlternateContextDescription != null ? currentAlternateContextDescription.getSummaryText() : "--",
+                currentAlternateContextDescription != null ? currentAlternateContextDescription.getDataCoverageStatus() : "--");
+    }
+
+    private String routeContextDiagnostics(RouteContextDescription context) {
+        if (context == null || context.getFeatures().isEmpty()) {
+            return "--";
+        }
+        StringBuilder builder = new StringBuilder();
+        for (RouteContextFeature feature : context.getFeatures()) {
+            builder.append(String.format(Locale.US,
+                    "- %s type=%s name=%s relation=%s distance=%s progress=%.1f m\n",
+                    feature.getFeatureId(),
+                    feature.getFeatureType(),
+                    feature.getName() != null ? feature.getName() : "--",
+                    feature.getRelationToRoute(),
+                    formatMeters(feature.getNearestDistanceMeters()),
+                    feature.getStartProgressMeters()));
+        }
+        return builder.toString().trim();
     }
 
     private String formatBounds(RouteBoundingBox bounds) {

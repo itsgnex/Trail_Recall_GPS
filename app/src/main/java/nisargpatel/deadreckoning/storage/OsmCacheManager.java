@@ -35,6 +35,7 @@ public class OsmCacheManager {
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 25_000;
     private static final double DEFAULT_EXPANSION_METERS = 750.0;
+    private static final double CONTEXT_PADDING_METERS = 50.0;
 
     private final Context context;
     private final Gson gson = new GsonBuilder().create();
@@ -136,6 +137,27 @@ public class OsmCacheManager {
         return snapshot;
     }
 
+    public SemanticSnapshot loadSemanticContextSnapshot(String cacheKey,
+                                                        List<GeoPoint> route,
+                                                        Consumer<String> statusCallback) {
+        SemanticSnapshot cached = readSemanticCache(cacheKey);
+        if (cached != null && cached.cacheVersion == CACHE_VERSION && cached.rawJson != null && !cached.rawJson.isEmpty()) {
+            return cached;
+        }
+        RouteBoundingBox bounds = contextBoundingBox(route);
+        String rawJson = fetchSemanticOverpass(bounds, statusCallback);
+        if (rawJson == null || rawJson.isEmpty()) {
+            return cached;
+        }
+        SemanticSnapshot snapshot = new SemanticSnapshot();
+        snapshot.cacheVersion = CACHE_VERSION;
+        snapshot.rawJson = rawJson;
+        snapshot.bounds = bounds;
+        snapshot.fetchTimestamp = System.currentTimeMillis();
+        writeSemanticCache(cacheKey, snapshot);
+        return snapshot;
+    }
+
     public OsmSnapshot rebuildFromRaw(String cacheKey, List<GeoPoint> route, String rawJson, Consumer<String> statusCallback) {
         if (route == null || route.size() < 2 || rawJson == null || rawJson.isEmpty()) {
             return null;
@@ -163,10 +185,17 @@ public class OsmCacheManager {
                 "[out:json][timeout:25];(way[\"highway\"~\"^(footway|path|pedestrian|steps|track|living_street|residential|service)$\"][\"area\"!=\"yes\"][\"access\"!=\"private\"][\"access\"!=\"no\"][\"foot\"!=\"no\"][\"foot\"!=\"private\"](%.6f,%.6f,%.6f,%.6f););out body;>;out skel qt;",
                 box.getSouth(), box.getWest(), box.getNorth(), box.getEast());
 
+        return postOverpass(query, statusCallback, "Downloading OSM", "OSM unavailable");
+    }
+
+    private String postOverpass(String query,
+                                Consumer<String> statusCallback,
+                                String firstStatus,
+                                String unavailableStatus) {
         for (int attempt = 0; attempt < 3; attempt++) {
             try {
                 if (statusCallback != null) {
-                    statusCallback.accept(attempt == 0 ? "Downloading OSM" : "Retrying OSM");
+                    statusCallback.accept(attempt == 0 ? firstStatus : "Retrying OSM");
                 }
                 HttpURLConnection connection = (HttpURLConnection) new URL(OVERPASS_URL).openConnection();
                 connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
@@ -191,7 +220,7 @@ public class OsmCacheManager {
                 }
             } catch (Exception e) {
                 if (attempt == 2 && statusCallback != null) {
-                    statusCallback.accept("OSM unavailable");
+                    statusCallback.accept(unavailableStatus);
                 }
                 try {
                     Thread.sleep(300L * (attempt + 1));
@@ -202,6 +231,38 @@ public class OsmCacheManager {
             }
         }
         return null;
+    }
+
+    private String fetchSemanticOverpass(RouteBoundingBox box, Consumer<String> statusCallback) {
+        if (box == null) {
+            return null;
+        }
+        String query = String.format(Locale.US,
+                "[out:json][timeout:25];(" +
+                        "nwr[\"highway\"~\"^(footway|path|pedestrian|steps|track|service|residential|tertiary|secondary|primary)$\"](%.6f,%.6f,%.6f,%.6f);" +
+                        "nwr[\"amenity\"=\"parking\"](%.6f,%.6f,%.6f,%.6f);" +
+                        "nwr[\"parking\"](%.6f,%.6f,%.6f,%.6f);" +
+                        "nwr[\"leisure\"](%.6f,%.6f,%.6f,%.6f);" +
+                        "nwr[\"building\"](%.6f,%.6f,%.6f,%.6f);" +
+                        "nwr[\"waterway\"](%.6f,%.6f,%.6f,%.6f);" +
+                        "nwr[\"bridge\"](%.6f,%.6f,%.6f,%.6f);" +
+                        "nwr[\"man_made\"=\"bridge\"](%.6f,%.6f,%.6f,%.6f);" +
+                        "nwr[\"landuse\"~\"^(recreation_ground|grass)$\"](%.6f,%.6f,%.6f,%.6f);" +
+                        "nwr[\"entrance\"](%.6f,%.6f,%.6f,%.6f);" +
+                        "nwr[\"barrier\"=\"gate\"](%.6f,%.6f,%.6f,%.6f);" +
+                        ");out body;>;out skel qt;",
+                box.getSouth(), box.getWest(), box.getNorth(), box.getEast(),
+                box.getSouth(), box.getWest(), box.getNorth(), box.getEast(),
+                box.getSouth(), box.getWest(), box.getNorth(), box.getEast(),
+                box.getSouth(), box.getWest(), box.getNorth(), box.getEast(),
+                box.getSouth(), box.getWest(), box.getNorth(), box.getEast(),
+                box.getSouth(), box.getWest(), box.getNorth(), box.getEast(),
+                box.getSouth(), box.getWest(), box.getNorth(), box.getEast(),
+                box.getSouth(), box.getWest(), box.getNorth(), box.getEast(),
+                box.getSouth(), box.getWest(), box.getNorth(), box.getEast(),
+                box.getSouth(), box.getWest(), box.getNorth(), box.getEast(),
+                box.getSouth(), box.getWest(), box.getNorth(), box.getEast());
+        return postOverpass(query, statusCallback, "Downloading route context", "Route context unavailable");
     }
 
     public static RouteBoundingBox buildCacheBounds(List<GeoPoint> route) {
@@ -223,6 +284,18 @@ public class OsmCacheManager {
         double midLat = (base.getNorth() + base.getSouth()) / 2.0;
         double latPad = meters / 111_320.0;
         double lonPad = meters / (111_320.0 * Math.max(0.2, Math.cos(Math.toRadians(midLat))));
+        return new RouteBoundingBox(base.getNorth() + latPad, base.getEast() + lonPad,
+                base.getSouth() - latPad, base.getWest() - lonPad);
+    }
+
+    private static RouteBoundingBox contextBoundingBox(List<GeoPoint> route) {
+        RouteBoundingBox base = routeBoundingBox(route, 0, 0);
+        if (base == null) {
+            return null;
+        }
+        double midLat = (base.getNorth() + base.getSouth()) / 2.0;
+        double latPad = CONTEXT_PADDING_METERS / 111_320.0;
+        double lonPad = CONTEXT_PADDING_METERS / (111_320.0 * Math.max(0.2, Math.cos(Math.toRadians(midLat))));
         return new RouteBoundingBox(base.getNorth() + latPad, base.getEast() + lonPad,
                 base.getSouth() - latPad, base.getWest() - lonPad);
     }
@@ -255,6 +328,14 @@ public class OsmCacheManager {
         return new File(dir, sanitize(cacheKey) + ".json");
     }
 
+    private File semanticCacheFile(String cacheKey) {
+        File dir = new File(context.getCacheDir(), "osm-context-cache");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return new File(dir, sanitize(cacheKey) + ".json");
+    }
+
     private OsmSnapshot readCache(String cacheKey) {
         File file = cacheFile(cacheKey);
         if (!file.exists()) {
@@ -267,11 +348,34 @@ public class OsmCacheManager {
         }
     }
 
+    private SemanticSnapshot readSemanticCache(String cacheKey) {
+        File file = semanticCacheFile(cacheKey);
+        if (!file.exists()) {
+            return null;
+        }
+        try (FileReader reader = new FileReader(file)) {
+            return gson.fromJson(reader, SemanticSnapshot.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private void writeCache(String cacheKey, OsmSnapshot snapshot) {
         if (snapshot == null) {
             return;
         }
         File file = cacheFile(cacheKey);
+        try (FileWriter writer = new FileWriter(file)) {
+            gson.toJson(snapshot, writer);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void writeSemanticCache(String cacheKey, SemanticSnapshot snapshot) {
+        if (snapshot == null) {
+            return;
+        }
+        File file = semanticCacheFile(cacheKey);
         try (FileWriter writer = new FileWriter(file)) {
             gson.toJson(snapshot, writer);
         } catch (Exception ignored) {
@@ -298,5 +402,12 @@ public class OsmCacheManager {
             this.rawJson = rawJson;
             this.decisionPoints = decisionPoints != null ? decisionPoints : new ArrayList<>();
         }
+    }
+
+    public static final class SemanticSnapshot {
+        public int cacheVersion;
+        public String rawJson;
+        public RouteBoundingBox bounds;
+        public long fetchTimestamp;
     }
 }
