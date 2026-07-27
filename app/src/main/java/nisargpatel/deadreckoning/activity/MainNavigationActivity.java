@@ -2,6 +2,10 @@ package nisargpatel.deadreckoning.activity;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -14,6 +18,9 @@ import android.location.Location;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -70,6 +77,8 @@ import nisargpatel.deadreckoning.model.Trip;
 import nisargpatel.deadreckoning.navigation.AlternativePathEvaluator;
 import nisargpatel.deadreckoning.navigation.AlternativePathResult;
 import nisargpatel.deadreckoning.navigation.DecisionPanelState;
+import nisargpatel.deadreckoning.navigation.DecisionVoiceChoice;
+import nisargpatel.deadreckoning.navigation.DecisionVoiceSession;
 import nisargpatel.deadreckoning.navigation.GuidanceResult;
 import nisargpatel.deadreckoning.navigation.LocationProvider;
 import nisargpatel.deadreckoning.navigation.NavigationEngine;
@@ -94,11 +103,15 @@ import nisargpatel.deadreckoning.storage.SimulationRouteLoader;
 import nisargpatel.deadreckoning.storage.TripStorage;
 import nisargpatel.deadreckoning.util.GeoPathUtils;
 import nisargpatel.deadreckoning.trail.TrailSpeakBus;
+import nisargpatel.deadreckoning.trail.MacInteractionBridge;
+import nisargpatel.deadreckoning.trail.TrailCommandServer;
 
 public class MainNavigationActivity extends AppCompatActivity implements SensorEventListener {
 
     private static final int LOCATION_PERMISSION_REQUEST = 1001;
+    private static final int DECISION_VOICE_PERMISSION_REQUEST = 1002;
     private static final String VOICE_TAG = "JunctionVoiceDebug";
+    private static final String DECISION_VOICE_TAG = "DECISION_VOICE";
     private static final long SIMULATION_SPEECH_PAUSE_MS = 1200L;
     private static final double STRAIGHT_GUIDANCE_INTERVAL_METRES = 5.0;
     private static final String STATE_DECISION_PASS_ID = "decision_pass_id";
@@ -242,6 +255,25 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     private String latestSemanticContextCacheStatus = "--";
     private int alternateSearchGeneration = 0;
     private int simulationCycleId = 0;
+    private final DecisionVoiceSession decisionVoiceSession = new DecisionVoiceSession();
+    private SpeechRecognizer decisionSpeechRecognizer;
+    private boolean decisionVoiceAlternativePending;
+    private Runnable decisionVoiceTimeout;
+    private final BroadcastReceiver glassesDecisionChoiceReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || !returnDecisionTracker.hasPendingDecision()) {
+                return;
+            }
+            if (TrailCommandServer.ACTION_CHOOSE_SAVED_ROUTE.equals(intent.getAction())) {
+                Log.i(DECISION_VOICE_TAG, "DECISION_GLASSES selected=SAVED_PATH");
+                chooseSavedPath();
+            } else if (TrailCommandServer.ACTION_CHOOSE_ALTERNATE_ROUTE.equals(intent.getAction())) {
+                Log.i(DECISION_VOICE_TAG, "DECISION_GLASSES selected=ALTERNATIVE_PATH");
+                chooseDecisionVoiceAlternative();
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -251,6 +283,11 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         tripStorage = new TripStorage(this);
         osmCacheManager = new OsmCacheManager(this);
         TrailSpeakBus.init(this);
+        IntentFilter decisionChoiceFilter = new IntentFilter();
+        decisionChoiceFilter.addAction(TrailCommandServer.ACTION_CHOOSE_SAVED_ROUTE);
+        decisionChoiceFilter.addAction(TrailCommandServer.ACTION_CHOOSE_ALTERNATE_ROUTE);
+        ContextCompat.registerReceiver(this, glassesDecisionChoiceReceiver, decisionChoiceFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED);
         
         isViewMode = getIntent().getBooleanExtra("view_mode", false);
         autoReturnMode = getIntent().getBooleanExtra("auto_return_mode", false);
@@ -1468,7 +1505,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             }
             currentJunctionQuestion = "Decision point ahead. Which way do you want to go?";
             Log.d(VOICE_TAG, "SPEECH_EVENT eventId=" + passId + "_question alreadySpoken=false text=Which way do you want to go?");
-            TrailSpeakBus.speakUrgentlyLatest(currentJunctionQuestion, null);
+            startDecisionVoiceChoice();
             lastDecisionQuestionPassId = passId;
         }
         showAlternateOffer(result, update.point, options, alternateBranch);
@@ -1583,6 +1620,270 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
                     TrailSpeakBus.speakUrgentlyLatest(currentJunctionQuestion, null);
                 }
             });
+        }
+    }
+
+    private void startDecisionVoiceChoice() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(this::startDecisionVoiceChoice);
+            return;
+        }
+        if (decisionVoiceSession.isActive() || currentAlternatePassId == null) {
+            return;
+        }
+        int generation = decisionVoiceSession.begin();
+        Log.i(DECISION_VOICE_TAG, "DECISION_VOICE pause_requested");
+        MacInteractionBridge.pause(this);
+        boolean permissionGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+        Log.i(DECISION_VOICE_TAG, "DECISION_VOICE permission_granted=" + permissionGranted);
+        if (!permissionGranted) {
+            finishDecisionVoiceChoice();
+            ActivityCompat.requestPermissions(this,
+                    new String[]{Manifest.permission.RECORD_AUDIO}, DECISION_VOICE_PERMISSION_REQUEST);
+            return;
+        }
+        speakDecisionVoicePrompt(currentJunctionQuestion != null
+                ? currentJunctionQuestion : "Which way do you want to go?", generation);
+    }
+
+    private void speakDecisionVoicePrompt(String prompt, int generation) {
+        TrailSpeakBus.speakUrgentlyLatest(prompt,
+                (text, requestedAtMillis, startedAtMillis) ->
+                        Log.i(DECISION_VOICE_TAG, "DECISION_VOICE question_started"),
+                () -> mainHandler.post(() -> {
+                    if (!decisionVoiceSession.markQuestionCompleted(generation)) {
+                        return;
+                    }
+                    Log.i(DECISION_VOICE_TAG, "DECISION_VOICE question_completed");
+                    startDecisionVoiceRecognition(generation);
+                }));
+    }
+
+    private void startDecisionVoiceRecognition(int generation) {
+        if (!decisionVoiceSession.isCurrent(generation, decisionVoiceSession.getAttempt())
+                || !returnDecisionTracker.hasPendingDecision()) {
+            finishDecisionVoiceChoice();
+            return;
+        }
+        boolean recognitionAvailable = SpeechRecognizer.isRecognitionAvailable(this);
+        Log.i(DECISION_VOICE_TAG, "DECISION_VOICE recognition_available=" + recognitionAvailable);
+        if (!recognitionAvailable) {
+            finishDecisionVoiceChoice();
+            return;
+        }
+        int attempt = decisionVoiceSession.getAttempt();
+        try {
+            destroyDecisionSpeechRecognizer();
+            decisionSpeechRecognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            Log.i(DECISION_VOICE_TAG, "DECISION_VOICE recognizer_created");
+            decisionSpeechRecognizer.setRecognitionListener(
+                    createDecisionRecognitionListener(generation, attempt));
+            if (!decisionVoiceSession.markListenerAttached(generation, attempt)) {
+                finishDecisionVoiceChoice();
+                return;
+            }
+            Log.i(DECISION_VOICE_TAG, "DECISION_VOICE listener_attached");
+
+            android.content.Intent intent = new android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US");
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
+            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    900L);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    900L);
+            Log.i(DECISION_VOICE_TAG,
+                    "DECISION_VOICE recognizer_starting attempt=" + attempt);
+            decisionSpeechRecognizer.startListening(intent);
+            if (!decisionVoiceSession.markRecognizerStarted(generation, attempt)) {
+                finishDecisionVoiceChoice();
+                return;
+            }
+            scheduleDecisionVoiceTimeout(generation, attempt);
+        } catch (Exception error) {
+            Log.w(DECISION_VOICE_TAG,
+                    "DECISION_VOICE error code=EXCEPTION message=" + error.getMessage());
+            finishDecisionVoiceChoice();
+        }
+    }
+
+    private RecognitionListener createDecisionRecognitionListener(int generation, int attempt) {
+        return new RecognitionListener() {
+            @Override public void onReadyForSpeech(Bundle params) {
+                if (decisionVoiceSession.isCurrent(generation, attempt)) {
+                    Log.i(DECISION_VOICE_TAG, "DECISION_VOICE recognizer_ready");
+                }
+            }
+
+            @Override public void onBeginningOfSpeech() {
+                if (decisionVoiceSession.isCurrent(generation, attempt)) {
+                    Log.i(DECISION_VOICE_TAG, "DECISION_VOICE speech_begin");
+                }
+            }
+
+            @Override public void onRmsChanged(float rmsdB) { }
+            @Override public void onBufferReceived(byte[] buffer) { }
+            @Override public void onEndOfSpeech() { }
+
+            @Override public void onError(int error) {
+                if (!decisionVoiceSession.isCurrent(generation, attempt)) {
+                    return;
+                }
+                Log.w(DECISION_VOICE_TAG, "DECISION_VOICE error code=" + error
+                        + " name=" + decisionVoiceErrorName(error));
+                handleDecisionVoiceFailure(generation, attempt,
+                        error == SpeechRecognizer.ERROR_NO_MATCH
+                                || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT);
+            }
+
+            @Override public void onResults(Bundle results) {
+                if (!decisionVoiceSession.isCurrent(generation, attempt)) {
+                    return;
+                }
+                ArrayList<String> matches = decisionVoiceResults(results);
+                Log.i(DECISION_VOICE_TAG, "DECISION_VOICE final_results=" + matches);
+                if (!handleDecisionVoiceCandidates(matches)) {
+                    handleDecisionVoiceFailure(generation, attempt, true);
+                }
+            }
+
+            @Override public void onPartialResults(Bundle partialResults) {
+                if (!decisionVoiceSession.isCurrent(generation, attempt)) {
+                    return;
+                }
+                ArrayList<String> matches = decisionVoiceResults(partialResults);
+                Log.i(DECISION_VOICE_TAG, "DECISION_VOICE partial_results=" + matches);
+                handleDecisionVoiceCandidates(matches);
+            }
+
+            @Override public void onEvent(int eventType, Bundle params) { }
+        };
+    }
+
+    private ArrayList<String> decisionVoiceResults(Bundle results) {
+        ArrayList<String> matches = results == null ? null
+                : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        return matches == null ? new ArrayList<>() : matches;
+    }
+
+    private boolean handleDecisionVoiceCandidates(List<String> transcripts) {
+        ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
+        for (String transcript : transcripts) {
+            DecisionVoiceChoice.Choice choice = DecisionVoiceChoice.classify(transcript, options);
+            if (choice == DecisionVoiceChoice.Choice.SAVED) {
+                cancelDecisionVoiceTimeout();
+                Log.i(DECISION_VOICE_TAG, "DECISION_VOICE selected=SAVED_PATH");
+                chooseSavedPath();
+                return true;
+            }
+            if (choice == DecisionVoiceChoice.Choice.ALTERNATIVE) {
+                cancelDecisionVoiceTimeout();
+                Log.i(DECISION_VOICE_TAG, "DECISION_VOICE selected=ALTERNATIVE_PATH");
+                chooseDecisionVoiceAlternative();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void scheduleDecisionVoiceTimeout(int generation, int attempt) {
+        if (decisionVoiceTimeout != null) {
+            mainHandler.removeCallbacks(decisionVoiceTimeout);
+        }
+        decisionVoiceTimeout = () -> {
+            if (!decisionVoiceSession.isCurrent(generation, attempt)
+                    || !decisionVoiceSession.isTimeoutArmed()) {
+                return;
+            }
+            Log.w(DECISION_VOICE_TAG, "DECISION_VOICE timeout attempt=" + attempt);
+            handleDecisionVoiceFailure(generation, attempt, true);
+        };
+        mainHandler.postDelayed(decisionVoiceTimeout, DecisionVoiceChoice.CAPTURE_DURATION_MS);
+    }
+
+    private void handleDecisionVoiceFailure(int generation, int attempt, boolean retryable) {
+        cancelDecisionVoiceTimeout();
+        if (retryable && decisionVoiceSession.retry(generation, attempt)) {
+            destroyDecisionSpeechRecognizer();
+            Log.i(DECISION_VOICE_TAG, "DECISION_VOICE retry_started");
+            speakDecisionVoicePrompt(
+                    "Please say straight, left, right, saved path, or alternative path.",
+                    generation);
+            return;
+        }
+        finishDecisionVoiceChoice();
+    }
+
+    private void chooseDecisionVoiceAlternative() {
+        ReturnDecisionOptions options = returnDecisionOptions(currentAlternateJunction);
+        Branch alternate = currentAlternateJunction == null || options == null ? null
+                : branchById(currentAlternateJunction, options.getAlternateBranchId());
+        if (alternate == null) {
+            finishDecisionVoiceChoice();
+            return;
+        }
+        AlternativePathResult cached = alternatePathCache.get(alternateCacheKey(currentAlternateJunction, alternate));
+        if (cached != null && !cached.getPathPoints().isEmpty()) {
+            chooseAlternatePath(cached);
+            return;
+        }
+        finishDecisionVoiceChoice();
+        decisionVoiceAlternativePending = true;
+        checkAlternatePath(currentAlternateJunction, alternate);
+    }
+
+    private void finishDecisionVoiceChoice() {
+        boolean resumeMac = decisionVoiceSession.finish();
+        if (!resumeMac && !decisionVoiceAlternativePending) {
+            return;
+        }
+        decisionVoiceAlternativePending = false;
+        cancelDecisionVoiceTimeout();
+        destroyDecisionSpeechRecognizer();
+        if (resumeMac) {
+            Log.i(DECISION_VOICE_TAG, "DECISION_VOICE resume_requested");
+            MacInteractionBridge.resume(this);
+        }
+        Log.i(DECISION_VOICE_TAG, "DECISION_VOICE cleanup_complete");
+    }
+
+    private void cancelDecisionVoiceTimeout() {
+        decisionVoiceSession.cancelTimeout();
+        if (decisionVoiceTimeout != null) {
+            mainHandler.removeCallbacks(decisionVoiceTimeout);
+            decisionVoiceTimeout = null;
+        }
+    }
+
+    private void destroyDecisionSpeechRecognizer() {
+        if (decisionSpeechRecognizer == null) {
+            return;
+        }
+        try {
+            decisionSpeechRecognizer.cancel();
+        } catch (Exception ignored) {
+        }
+        try {
+            decisionSpeechRecognizer.destroy();
+        } catch (Exception ignored) {
+        }
+        decisionSpeechRecognizer = null;
+    }
+
+    private String decisionVoiceErrorName(int error) {
+        switch (error) {
+            case SpeechRecognizer.ERROR_AUDIO: return "ERROR_AUDIO";
+            case SpeechRecognizer.ERROR_CLIENT: return "ERROR_CLIENT";
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS: return "ERROR_INSUFFICIENT_PERMISSIONS";
+            case SpeechRecognizer.ERROR_NETWORK: return "ERROR_NETWORK";
+            case SpeechRecognizer.ERROR_NETWORK_TIMEOUT: return "ERROR_NETWORK_TIMEOUT";
+            case SpeechRecognizer.ERROR_NO_MATCH: return "ERROR_NO_MATCH";
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY: return "ERROR_RECOGNIZER_BUSY";
+            case SpeechRecognizer.ERROR_SERVER: return "ERROR_SERVER";
+            case SpeechRecognizer.ERROR_SPEECH_TIMEOUT: return "ERROR_SPEECH_TIMEOUT";
+            default: return "UNKNOWN";
         }
     }
 
@@ -1741,6 +2042,14 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
         if (!returnDecisionTracker.hasPendingDecision()) {
             latestAlternateDiagnostics = diagnosticsForAlternate(passId, null, result, result.getReason());
             return;
+        }
+        if (decisionVoiceAlternativePending) {
+            decisionVoiceAlternativePending = false;
+            if (!result.getPathPoints().isEmpty()) {
+                chooseAlternatePath(result);
+                return;
+            }
+            finishDecisionVoiceChoice();
         }
         decisionPanelState.show(passId);
         if (layoutAlternatePath != null) {
@@ -2038,6 +2347,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
     }
 
     private void hideAlternatePathCard() {
+        finishDecisionVoiceChoice();
         decisionPanelState.hide();
         if (layoutAlternatePath != null) {
             layoutAlternatePath.setVisibility(View.GONE);
@@ -3048,6 +3358,7 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
     @Override
     protected void onPause() {
+        finishDecisionVoiceChoice();
         super.onPause();
         mapView.onPause();
         sensorManager.unregisterListener(this);
@@ -3056,6 +3367,15 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
 
     @Override
     protected void onDestroy() {
+        finishDecisionVoiceChoice();
+        try {
+            unregisterReceiver(glassesDecisionChoiceReceiver);
+        } catch (IllegalArgumentException ignored) {
+        }
+        if (decisionSpeechRecognizer != null) {
+            decisionSpeechRecognizer.destroy();
+            decisionSpeechRecognizer = null;
+        }
         alternatePathExecutor.shutdownNow();
         super.onDestroy();
     }
@@ -3073,6 +3393,10 @@ public class MainNavigationActivity extends AppCompatActivity implements SensorE
             } else if (isReturnMode() || autoReturnMode) {
                 Toast.makeText(this, R.string.location_required_for_return, Toast.LENGTH_LONG).show();
             }
+        } else if (requestCode == DECISION_VOICE_PERMISSION_REQUEST
+                && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED
+                && returnDecisionTracker.hasPendingDecision()) {
+            startDecisionVoiceChoice();
         }
     }
 }

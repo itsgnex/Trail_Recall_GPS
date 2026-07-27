@@ -6,8 +6,10 @@ import android.os.Bundle;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.ListView;
+import android.widget.Toast;
 
 import nisargpatel.deadreckoning.R;
+import nisargpatel.deadreckoning.trail.GlassesAudioPlayer;
 
 public class DebugToolsActivity extends ListActivity {
 
@@ -23,7 +25,8 @@ public class DebugToolsActivity extends ListActivity {
             "Sim: Y Junction Right",
             "Sim: Wrong Turn",
             "Sim: Loop Route",
-            "Sim: Same Junction Twice"
+            "Sim: Same Junction Twice",
+            "Clear common audio cache"
     };
 
     @Override
@@ -73,6 +76,10 @@ public class DebugToolsActivity extends ListActivity {
                 break;
             case 11:
                 openSimulation("route_passing_same_junction_twice.json");
+                break;
+            case 12:
+                int removed = GlassesAudioPlayer.clearCommonAudioCache(this);
+                Toast.makeText(this, "Cleared " + removed + " common audio files", Toast.LENGTH_SHORT).show();
                 break;
             default:
                 break;

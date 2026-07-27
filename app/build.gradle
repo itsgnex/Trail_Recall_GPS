@@ -47,7 +47,7 @@ dependencies {
     implementation 'com.google.code.gson:gson:2.11.0'
     implementation 'org.osmdroid:osmdroid-android:6.1.20'
     implementation 'org.ejml:ejml-all:0.39'
-    implementation 'com.mentraglass:bluetooth-sdk:0.1.18'
+    implementation 'com.mentraglass:bluetooth-sdk:0.1.20'
 
     testImplementation 'junit:junit:4.13.2'
 }

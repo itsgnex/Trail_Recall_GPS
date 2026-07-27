@@ -10,7 +10,7 @@ public class StraightGuidanceTrackerTest {
 
     @Test
     public void returnStartTextIsImmediateInstruction() {
-        assertEquals("Turn around and go back the way you came.", StraightGuidanceTracker.RETURN_START_TEXT);
+        assertEquals("Please turn around and keep walking straight.", StraightGuidanceTracker.RETURN_START_TEXT);
     }
 
     @Test
@@ -31,7 +31,7 @@ public class StraightGuidanceTrackerTest {
     public void shortRouteStillHasStartInstruction() {
         StraightGuidanceTracker tracker = new StraightGuidanceTracker(5.0);
 
-        assertEquals("Turn around and go back the way you came.", StraightGuidanceTracker.RETURN_START_TEXT);
+        assertEquals("Please turn around and keep walking straight.", StraightGuidanceTracker.RETURN_START_TEXT);
         assertFalse(tracker.shouldPrompt(3.0, false, true, false, 3000));
     }
 

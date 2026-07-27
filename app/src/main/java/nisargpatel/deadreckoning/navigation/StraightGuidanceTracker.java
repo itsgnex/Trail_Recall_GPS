@@ -1,7 +1,7 @@
 package nisargpatel.deadreckoning.navigation;
 
 public class StraightGuidanceTracker {
-    public static final String RETURN_START_TEXT = "Turn around and go back the way you came.";
+    public static final String RETURN_START_TEXT = "Please turn around and keep walking straight.";
     public static final String STRAIGHT_TEXT = "Keep going straight.";
     public static final double PROGRESS_EPSILON_METRES = 1.0;
     public static final long MIN_PROMPT_COOLDOWN_MS = 3000L;

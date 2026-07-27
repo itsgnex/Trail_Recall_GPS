@@ -25,6 +25,7 @@ public final class MacSpeechPoller {
     private static final String TAG = "MacSpeechPoller";
     private static final AtomicBoolean running = new AtomicBoolean(false);
     private static Thread pollThread;
+    private static volatile String ttsHealth = "not checked";
 
     private MacSpeechPoller() {
     }
@@ -49,16 +50,20 @@ public final class MacSpeechPoller {
         Log.i(TAG, "stopped");
     }
 
+    public static String healthStatus() {
+        return ttsHealth;
+    }
+
     private static void pollLoop(Context app) {
         while (running.get()) {
             try {
-                String host = GlassesAudioPlayer.resolveMacHost(app);
-                URL url = new URL("http://" + host + ":8765/pending");
+                URL url = new URL(MacConnectionConfig.ttsBaseUrl(app) + "/pending");
                 HttpURLConnection connection = (HttpURLConnection) url.openConnection();
                 connection.setConnectTimeout(4000);
                 connection.setReadTimeout(6000);
                 connection.setRequestMethod("GET");
                 int code = connection.getResponseCode();
+                ttsHealth = code >= 200 && code < 300 ? "reachable" : "HTTP " + code;
                 if (code == 200) {
                     String body = readBody(connection);
                     String text = parsePendingText(body);
@@ -69,7 +74,7 @@ public final class MacSpeechPoller {
                 }
                 connection.disconnect();
 
-                URL trailUrl = new URL("http://" + host + ":8765/pending-trail");
+                URL trailUrl = new URL(MacConnectionConfig.ttsBaseUrl(app) + "/pending-trail");
                 HttpURLConnection trailConn = (HttpURLConnection) trailUrl.openConnection();
                 trailConn.setConnectTimeout(4000);
                 trailConn.setReadTimeout(6000);
@@ -83,6 +88,7 @@ public final class MacSpeechPoller {
                 }
                 trailConn.disconnect();
             } catch (Throwable t) {
+                ttsHealth = "unreachable";
                 Log.d(TAG, "poll failed: " + t.getMessage());
             }
             try {

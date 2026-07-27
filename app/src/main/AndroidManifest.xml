@@ -133,6 +133,7 @@
         <activity
             android:name="nisargpatel.deadreckoning.activity.MentraLiveActivity"
             android:label="@string/title_activity_mentra_live"
+            android:launchMode="singleTask"
             android:configChanges="orientation|keyboardHidden|screenSize"
             android:screenOrientation="portrait"
             android:exported="false">

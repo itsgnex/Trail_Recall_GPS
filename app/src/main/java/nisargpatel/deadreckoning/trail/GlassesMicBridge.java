@@ -24,7 +24,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class GlassesMicBridge {
 
     private static final String TAG = "GlassesMicBridge";
-    private static final int MIC_PORT = 8767;
     private static final int QUEUE_CAPACITY = 48;
 
     private static final GlassesMicBridge INSTANCE = new GlassesMicBridge();
@@ -72,7 +71,7 @@ public final class GlassesMicBridge {
         }
         sender.execute(this::drainLoop);
         sender.execute(this::pingMacHealth);
-        Log.i(TAG, "Mic upload targets: " + micHosts + " port " + MIC_PORT);
+        Log.i(TAG, "Mic upload target: " + micHosts);
     }
 
     public void stop() {
@@ -123,7 +122,7 @@ public final class GlassesMicBridge {
     private boolean pingHost(String host) {
         HttpURLConnection connection = null;
         try {
-            URL url = new URL("http://" + host + ":" + MIC_PORT + "/health");
+            URL url = new URL(MacConnectionConfig.micBaseUrl(host) + "/health");
             connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("GET");
             connection.setConnectTimeout(2500);
@@ -172,7 +171,7 @@ public final class GlassesMicBridge {
     private boolean uploadToHost(String host, byte[] pcm) {
         HttpURLConnection connection = null;
         try {
-            URL url = new URL("http://" + host + ":" + MIC_PORT + "/mic/pcm");
+            URL url = new URL(MacConnectionConfig.micPcmUrl(host));
             connection = (HttpURLConnection) url.openConnection();
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(4000);

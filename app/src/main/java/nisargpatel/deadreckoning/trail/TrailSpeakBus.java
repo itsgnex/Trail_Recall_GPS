@@ -24,6 +24,15 @@ public final class TrailSpeakBus {
         GlassesAudioPlayer.speak(appContext, text);
     }
 
+    public static void speak(String text, String phraseId, String eventId, String audioUrl,
+                             long receivedAtMillis) {
+        if (appContext == null || text == null || text.isEmpty()) {
+            return;
+        }
+        GlassesAudioPlayer.speakPreferred(
+                appContext, text, phraseId, eventId, audioUrl, receivedAtMillis);
+    }
+
     public static long speakLatest(String text, GlassesAudioPlayer.SpeechStartListener listener) {
         if (appContext == null || text == null || text.isEmpty()) {
             return -1L;
@@ -36,5 +45,13 @@ public final class TrailSpeakBus {
             return -1L;
         }
         return GlassesAudioPlayer.speakLocalLatest(appContext, text, listener);
+    }
+
+    public static long speakUrgentlyLatest(String text, GlassesAudioPlayer.SpeechStartListener listener,
+                                           GlassesAudioPlayer.SpeechCompletionListener completionListener) {
+        if (appContext == null || text == null || text.isEmpty()) {
+            return -1L;
+        }
+        return GlassesAudioPlayer.speakLocalLatest(appContext, text, listener, completionListener);
     }
 }

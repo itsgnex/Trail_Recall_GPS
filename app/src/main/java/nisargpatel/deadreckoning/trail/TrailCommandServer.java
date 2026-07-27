@@ -8,6 +8,8 @@ import android.os.Looper;
 
 import androidx.core.content.ContextCompat;
 
+import org.json.JSONObject;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -28,6 +30,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class TrailCommandServer {
 
     public static final int DEFAULT_PORT = 8766;
+    public static final String ACTION_CHOOSE_SAVED_ROUTE =
+            "nisargpatel.deadreckoning.trail.CHOOSE_SAVED_ROUTE";
+    public static final String ACTION_CHOOSE_ALTERNATE_ROUTE =
+            "nisargpatel.deadreckoning.trail.CHOOSE_ALTERNATE_ROUTE";
 
     private static final TrailCommandServer INSTANCE = new TrailCommandServer();
 
@@ -172,15 +178,45 @@ public final class TrailCommandServer {
             }
 
             if ("/trail/speak".equals(pathOnly)) {
-                String text = queryParam(query, "text");
-                if (text == null || text.isEmpty()) {
-                    text = bodyBuilder.toString().trim();
-                }
-                if (text != null && !text.isEmpty()) {
-                    final String spoken = text;
+                String body = bodyBuilder.toString().trim();
+                JSONObject json = parseJson(body);
+                String text = firstNonEmpty(
+                        queryParam(query, "text"),
+                        formParam(body, "text"),
+                        json == null ? null : json.optString("text", null),
+                        json == null && !body.contains("=") ? body : null
+                );
+                String eventId = firstNonEmpty(
+                        queryParam(query, "eventId"),
+                        formParam(body, "eventId"),
+                        json == null ? null : json.optString("eventId", null)
+                );
+                String phraseId = firstNonEmpty(
+                        queryParam(query, "phraseId"),
+                        formParam(body, "phraseId"),
+                        json == null ? null : json.optString("phraseId", null)
+                );
+                String audioUrl = firstNonEmpty(
+                        queryParam(query, "audio_url"),
+                        formParam(body, "audio_url"),
+                        json == null ? null : json.optString("audio_url", null),
+                        queryParam(query, "audioUrl"),
+                        formParam(body, "audioUrl"),
+                        json == null ? null : json.optString("audioUrl", null)
+                );
+                if ((text != null && !text.isEmpty())
+                        || (audioUrl != null && !audioUrl.isEmpty())
+                        || (eventId != null && !eventId.isEmpty())
+                        || (phraseId != null && !phraseId.isEmpty())) {
+                    final String spoken = firstNonEmpty(text, eventId, phraseId, "cached speech");
+                    final String commonPhraseId = phraseId;
+                    final String cachedEventId = eventId;
+                    final String cachedAudioUrl = audioUrl;
+                    final long receivedAt = System.currentTimeMillis();
                     mainHandler.post(() -> {
                         TrailSpeakBus.init(appContext);
-                        TrailSpeakBus.speak(spoken);
+                        TrailSpeakBus.speak(
+                                spoken, commonPhraseId, cachedEventId, cachedAudioUrl, receivedAt);
                     });
                 }
                 writeResponse(out, 200, "{\"ok\":true,\"spoken\":true}");
@@ -222,6 +258,30 @@ public final class TrailCommandServer {
         return null;
     }
 
+    private String formParam(String body, String key) {
+        return body != null && body.contains("=") ? queryParam(body, key) : null;
+    }
+
+    private JSONObject parseJson(String body) {
+        if (body == null || !body.startsWith("{")) {
+            return null;
+        }
+        try {
+            return new JSONObject(body);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private String firstNonEmpty(String... values) {
+        for (String value : values) {
+            if (value != null && !value.trim().isEmpty()) {
+                return value.trim();
+            }
+        }
+        return null;
+    }
+
     private String mapPathToAction(String path) {
         switch (path) {
             case "/trail/start":
@@ -230,6 +290,10 @@ public final class TrailCommandServer {
                 return TrailRecordingService.ACTION_STOP;
             case "/trail/navigate-back":
                 return TrailRecordingService.ACTION_NAVIGATE_BACK;
+            case "/trail/choose-saved-route":
+                return ACTION_CHOOSE_SAVED_ROUTE;
+            case "/trail/choose-alternate-route":
+                return ACTION_CHOOSE_ALTERNATE_ROUTE;
             default:
                 return null;
         }
@@ -241,6 +305,12 @@ public final class TrailCommandServer {
             return;
         }
         mainHandler.post(() -> {
+            if (ACTION_CHOOSE_SAVED_ROUTE.equals(action)
+                    || ACTION_CHOOSE_ALTERNATE_ROUTE.equals(action)) {
+                Intent choice = new Intent(action).setPackage(context.getPackageName());
+                context.sendBroadcast(choice);
+                return;
+            }
             Intent intent = new Intent(context, TrailRecordingService.class);
             intent.setAction(action);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

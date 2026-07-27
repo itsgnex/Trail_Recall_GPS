@@ -54,14 +54,63 @@
                 android:layout_marginTop="16dp"
                 android:text="Start everything"
                 android:textSize="18sp"
-                android:textStyle="bold" />
+                android:textStyle="bold"
+                android:visibility="gone" />
 
             <Button
                 android:id="@+id/btnPlayGlassesAudio"
                 android:layout_width="match_parent"
                 android:layout_height="56dp"
                 android:layout_marginTop="10dp"
-                android:text="Test glasses speakers" />
+                android:text="Test glasses speakers"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="vertical">
+
+                <Button
+                    android:id="@+id/btnMinimalOfficialStreamTest"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:text="Minimal official stream test" />
+
+                <Button
+                    android:id="@+id/btnResetMentraSdkSession"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:layout_marginTop="8dp"
+                    android:text="Reset Mentra SDK session" />
+
+                <TextView
+                    android:id="@+id/tvMinimalStreamDiagnostic"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="#FFFFFF"
+                    android:padding="14dp"
+                    android:text="Minimal stream diagnostic: ready"
+                    android:textColor="#333333"
+                    android:textIsSelectable="true"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/btnStartVideoOnly"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:text="Start video only"
+                    android:visibility="gone" />
+
+                <Button
+                    android:id="@+id/btnStopVideoDiagnostic"
+                    android:layout_width="match_parent"
+                    android:layout_height="56dp"
+                    android:layout_marginTop="8dp"
+                    android:text="Stop video diagnostic"
+                    android:visibility="gone" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/tvDevice"
@@ -94,6 +143,29 @@
                 android:text="Diagnostics"
                 android:textSize="13sp"
                 android:textColor="#555555"
+                android:background="#FFFFFF" />
+
+            <TextView
+                android:id="@+id/tvStreamChecklist"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:padding="14dp"
+                android:text="Stream checklist"
+                android:textColor="#333333"
+                android:textSize="14sp"
+                android:background="#FFFFFF" />
+
+            <TextView
+                android:id="@+id/tvRawStreamCallback"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:padding="14dp"
+                android:text="Last raw SDK stream callback: none"
+                android:textColor="#333333"
+                android:textIsSelectable="true"
+                android:textSize="12sp"
                 android:background="#FFFFFF" />
 
             <TextView
